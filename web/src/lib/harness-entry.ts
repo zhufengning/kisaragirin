@@ -1,6 +1,7 @@
 import type {AgentMessage} from '@earendil-works/pi-agent-core';
 import type {ImageContent, TextContent, ThinkingContent, ToolCall} from '@earendil-works/pi-ai';
 import type {SessionEntry} from '@earendil-works/pi-coding-agent';
+import {TURN_START_CUSTOM_TYPE} from '~/util/turn-marker';
 
 const COLLAPSE_CHARS = 800;
 
@@ -169,6 +170,94 @@ function roleVariant (role: string): string {
     return 'default';
 }
 
+export interface TurnGroup {
+    entries: SessionEntry[];
+    trigger: SessionEntry | null;
+    hasAgentOutput: boolean;
+}
+
+function isUserEntry (entry: SessionEntry): boolean {
+    return entry.type === 'message' && entry.message.role === 'user';
+}
+
+function isAgentEntry (entry: SessionEntry): boolean {
+    return entry.type === 'message' &&
+        (entry.message.role === 'assistant' || entry.message.role === 'toolResult');
+}
+
+function isTurnStartEntry (entry: SessionEntry): boolean {
+    return entry.type === 'custom' && entry.customType === TURN_START_CUSTOM_TYPE;
+}
+
+/**
+ * 按 Agent 消息轮的 turn_start 标记分组；没有标记的旧会话按 user 消息结构回退。
+ * trigger 是组内第一个 agent 输出之前的最后一条 user 消息。
+ */
+export function groupEntries (entries: SessionEntry[]): TurnGroup[] {
+    const groups: TurnGroup[] = [];
+    let current: TurnGroup | null = null;
+    let markerMode = false;
+
+    for (const entry of entries) {
+        if (isTurnStartEntry(entry)) {
+            markerMode = true;
+            current = {entries: [], trigger: null, hasAgentOutput: false};
+            groups.push(current);
+            continue;
+        }
+        if (!markerMode && isUserEntry(entry) && current?.hasAgentOutput) {
+            current = {entries: [], trigger: null, hasAgentOutput: false};
+            groups.push(current);
+        }
+        if (!current) {
+            current = {entries: [], trigger: null, hasAgentOutput: false};
+            groups.push(current);
+        }
+        current.entries.push(entry);
+        if (!current.hasAgentOutput) {
+            if (isAgentEntry(entry)) {
+                current.hasAgentOutput = true;
+            } else if (isUserEntry(entry)) {
+                current.trigger = entry;
+            }
+        }
+    }
+    return groups.filter(group => group.entries.length > 0);
+}
+
+function formatTokenCount (value: number | undefined): string {
+    return typeof value === 'number' ? value.toLocaleString() : '-';
+}
+
+function appendAssistantUsage (header: HTMLElement, message: AgentMessage): void {
+    if (message.role !== 'assistant' || !message.model) return;
+
+    const usage = message.usage;
+    const requestedModel = `${message.provider}/${message.model}`;
+    const actualModel = `${message.provider}/${message.responseModel ?? message.model}`;
+    const promptTokens = usage.input + usage.cacheRead + usage.cacheWrite;
+    const cacheRate = promptTokens > 0 ?
+        `${(usage.cacheRead / promptTokens * 100).toFixed(1)}%` :
+        '-';
+
+    const stats = document.createElement('span');
+    stats.className = 'entry-usage';
+    stats.textContent =
+        `${actualModel} · in ${formatTokenCount(usage.input)}` +
+        ` · out ${formatTokenCount(usage.output)}` +
+        ` · reasoning ${formatTokenCount(usage.reasoning)}` +
+        ` · cache ${cacheRate}`;
+    stats.title =
+        `实际模型: ${actualModel}\n` +
+        `请求模型: ${requestedModel}\n` +
+        `prompt: ${promptTokens.toLocaleString()}（input ${usage.input.toLocaleString()} / ` +
+        `cacheRead ${usage.cacheRead.toLocaleString()} / cacheWrite ${usage.cacheWrite.toLocaleString()}）\n` +
+        `output: ${usage.output.toLocaleString()}\n` +
+        `reasoning: ${formatTokenCount(usage.reasoning)}\n` +
+        `totalTokens: ${usage.totalTokens.toLocaleString()}`;
+    header.appendChild(stats);
+}
+
 export function createEntryElement (sessionEntry: SessionEntry, index: number): HTMLElement {
     const entry = sessionEntry as RenderableEntry;
     const el = document.createElement('article');
@@ -300,6 +389,9 @@ export function createEntryElement (sessionEntry: SessionEntry, index: number): 
 
     header.appendChild(meta);
     header.appendChild(ts);
+    if (entry.type === 'message') {
+        appendAssistantUsage(header, entry.message);
+    }
     header.appendChild(jsonBtn);
     header.appendChild(idSpan);
     el.appendChild(header);
@@ -308,20 +400,68 @@ export function createEntryElement (sessionEntry: SessionEntry, index: number): 
     return el;
 }
 
-export function matchesFilter (entry: SessionEntry, filter: string): boolean {
-    if (filter === 'all') return true;
-    if (filter === 'compaction') return entry.type === 'compaction';
-    if (entry.type !== 'message') return false;
-
-    const role = entry.message.role;
-    if (filter === 'user') return role === 'user';
-    if (filter === 'assistant') return role === 'assistant';
-    if (filter === 'tool') {
-        if (role === 'toolResult') return true;
-        if (role === 'assistant' && Array.isArray(entry.message.content)) {
-            return entry.message.content.some(b => b?.type === 'toolCall');
+function findFinalAssistants (entries: SessionEntry[]): Set<SessionEntry> {
+    const finals = new Set<SessionEntry>();
+    for (let i = entries.length - 1; i >= 0; i--) {
+        const entry = entries[i];
+        if (entry.type !== 'message') continue;
+        if (entry.message.role === 'assistant') {
+            finals.add(entry);
+            continue;
         }
-        return false;
+        break;
     }
-    return false;
+    return finals;
+}
+
+function attachTurnToggle (entryEl: HTMLElement, toggle: HTMLButtonElement): void {
+    const header = entryEl.querySelector<HTMLElement>(':scope > .entry-header');
+    if (!header) return;
+    header.insertBefore(toggle, header.querySelector('.json-toggle'));
+}
+
+/** 创建一个回合：user message 始终可见，收起时保留全部最终 assistant 消息 */
+export function createTurnElement (group: TurnGroup, entryIndexes: Map<SessionEntry, number>): HTMLElement {
+    const turn = document.createElement('section');
+    turn.className = 'turn';
+
+    const finalAssistants = findFinalAssistants(group.entries);
+    const entriesEl = document.createElement('div');
+    entriesEl.className = 'turn-entries';
+
+    let toggleHost: HTMLElement | null = null;
+    let fallbackHost: HTMLElement | null = null;
+
+    group.entries.forEach(entry => {
+        const el = createEntryElement(entry, entryIndexes.get(entry) ?? 0);
+        el.classList.add('turn-entry');
+        if (isUserEntry(entry)) el.classList.add('turn-entry--user');
+        if (finalAssistants.has(entry)) el.classList.add('turn-entry--final');
+        if (entry === group.trigger) toggleHost = el;
+        if (!fallbackHost && (isUserEntry(entry) || finalAssistants.has(entry))) fallbackHost = el;
+        entriesEl.appendChild(el);
+    });
+
+    const hiddenCount = group.entries
+        .filter(entry => !isUserEntry(entry) && !finalAssistants.has(entry)).length;
+    const visibleCount = group.entries.length - hiddenCount;
+    if (group.hasAgentOutput && hiddenCount > 0 && visibleCount > 0) {
+        turn.classList.add('turn--collapsed');
+        const expandText = `展开 ${hiddenCount} 条`;
+        const toggle = document.createElement('button');
+        toggle.type = 'button';
+        toggle.className = 'turn-toggle';
+        toggle.textContent = expandText;
+        toggle.setAttribute('aria-expanded', 'false');
+        toggle.addEventListener('click', () => {
+            const collapsed = turn.classList.toggle('turn--collapsed');
+            toggle.textContent = collapsed ? expandText : '收起';
+            toggle.setAttribute('aria-expanded', String(!collapsed));
+        });
+        const host = toggleHost ?? fallbackHost ?? entriesEl.firstElementChild;
+        if (host instanceof HTMLElement) attachTurnToggle(host, toggle);
+    }
+
+    turn.appendChild(entriesEl);
+    return turn;
 }

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runScenario} from '../runner/scenario-runner';
 import {atSegment, lastUserText, nowSeconds, textSegment} from '../runner/messages';
+import {waitFor} from '../runner/wait-for';
 import type {ModelResponseRule} from '../fakes/openai-completions-server';
 
 function replyRule (text: string): ModelResponseRule {
@@ -149,7 +150,8 @@ test('合并episode与模型user message一致，bot回复产生独立episode', 
             time: nowSeconds()
         });
         await env.oneBot.waitForGroupSendCount(1001, 1);
-        await env.waitForGraphitiCall('add_episode');
+        await env.waitForGraphitiCall('add_episode', call =>
+            String(call.params.name).startsWith('group_chat_msg_'));
 
         const primaryPrompt = lastUserText(env.openAI.requests[1].body);
         const calls = env.graphitiCalls()
@@ -194,7 +196,9 @@ test('add_episode被闸门暂停时OneBot回复仍然先完成', {timeout: 15000
         await env.waitForGraphitiGate('episode-gate');
         await env.oneBot.waitForGroupSendCount(1001, 1);
         assert.equal(env.oneBot.sentMessagesFor(1001).length, 1);
-        assert.ok(env.db.botMessages(1001).length >= 1);
+        await waitFor(() => env.db.botMessages(1001).length >= 1, {
+            description: 'bot 回复已写入数据库'
+        });
 
         env.releaseGraphitiGate('episode-gate');
         await env.waitForGraphitiCall('add_episode', call =>

@@ -53,6 +53,7 @@ import {buildSystemPrompt, buildUserPromptArray, formatToolsDescription, formatU
 import {ReplyDebugDumper} from './reply-debug';
 import {MemoryContextBuilder} from './memory-context';
 import {DeepResearchRunner} from './deep-research';
+import {TURN_START_CUSTOM_TYPE, type TurnStartMarkerData} from './turn-marker';
 
 /**
  * 一个回合（消息轮或深度研究轮）的执行结果。
@@ -565,7 +566,8 @@ export class ReplyAgent {
             appendTexts: userTexts.slice(0, -1),
             promptText: userTexts[userTexts.length - 1],
             processedUpToId,
-            label: 'message turn'
+            label: 'message turn',
+            startsTurn: true
         });
 
         // 异步添加合并后的消息记忆（不阻塞回复流程）
@@ -628,12 +630,17 @@ export class ReplyAgent {
         promptText: string;
         processedUpToId?: number;
         label: string;
+        startsTurn?: boolean;
     }): Promise<TurnOutcome> {
         const {appendTexts, promptText, processedUpToId, label} = options;
 
         // 每个回合独立的工具调用轮数配额与 reply 结果
         this.lastReplyToolParams = null;
         this.toolCallRoundCount = 0;
+
+        if (options.startsTurn) {
+            this.sessionManager.appendCustomEntry(TURN_START_CUSTOM_TYPE, {label} satisfies TurnStartMarkerData);
+        }
 
         this.debug.dumpSystemPrompt(this.systemPromptText);
         const allTexts = [...appendTexts, promptText];

@@ -77,6 +77,7 @@ src/
     sticker-tool.ts     -- 表情包收藏与取消收藏工具（`add_sticker` / `remove_sticker`）
     group-admin-tool.ts -- 群管理工具（`set_group_ban` / `delete_msg`），bot 是本群管理员或群主时才注册
     reply-task.ts       -- `ReplyTask` / `ScheduledReplyTask` 任务类型
+    turn-marker.ts      -- 消息轮 `turn_start` custom entry 类型与数据
     reply-prompt.ts     -- 回复 system prompt 与 user message 构建
     reply-debug.ts      -- 回复流程的 `data/debug/` 调试导出
     memory-context.ts   -- 记忆关键词生成与 Graphiti 检索（含已注入记忆去重提取）
@@ -109,8 +110,8 @@ web/                  -- Astro 6.4 独立项目（SSR，Node middleware 模式�
       memories-graph.ts    -- 记忆实体图谱视图（cytoscape 布局、选中、悬浮提示）
       memories-panel.ts    -- 记忆图谱详情面板渲染
       memories-client.ts   -- 记忆管理页客户端入口
-      harness-entry.ts     -- Harness 日志条目渲染与筛选
-      harness-client.ts    -- Harness 日志页客户端入口
+      harness-entry.ts     -- Harness 日志条目渲染、turn_start 轮次分组与模型用量展示
+      harness-client.ts    -- Harness 日志页客户端入口（轮次分页）
       group-display.ts     -- 群名称备注读取与浏览器标题格式化
     components/
       GroupLabel.astro     -- 群名称与小字号群号展示
@@ -125,7 +126,7 @@ web/                  -- Astro 6.4 独立项目（SSR，Node middleware 模式�
       group/[id].astro       -- 群消息 CRUD 浏览（分页表格 + 搜索 + 单条/批量删除 + 详情弹窗[带图片的消息同时展示图片描述，含 reply/forward 嵌套图片] + 按日期范围导入历史消息）
       group/[id]/preview.astro -- Prompt 预览（调用 ReplyAgent.buildPreviewPrompt）
       group/[id]/memory.astro  -- 群总体记忆查看、添加、编辑与删除
-      group/[id]/harness.astro -- AgentSession 会话日志查看（调用 agent.getBranch，新在前排序 + 前端分页，错误/中止消息高亮，条目 JSON 原文切换）
+      group/[id]/harness.astro -- AgentSession 会话日志查看（调用 agent.getBranch，从旧到新排列并按轮次折叠：user message 始终显示，收起时保留全部最终 assistant 回复，默认收起；每条 assistant 消息显示实际模型与 token 用量；分页按轮次进行，默认停在最大页码；错误/中止消息高亮，条目 JSON 原文切换）
       images.astro           -- 图片管理（分页 + 描述搜索 + 描述编辑，固定卡片高度，卡片显示图片 id）
       stickers.astro         -- 表情包收藏管理（添加 / 编辑分类备注 / 删除）
       memories.astro         -- Graphiti 记忆管理（浏览 + 语义搜索 + 删除 + 实体图谱可视化：?view=graph 用 cytoscape.js 渲染实体事实网络，节点点击查看详情并可展开 1-hop 邻居，边点击查看事实并删除）
@@ -200,6 +201,7 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 - **会话运行策略**：`SettingsManager.inMemory()` 关闭自动 retry 与 SDK 自动 compact（`retry.enabled: false`、`compaction.enabled: false`）、缓存预热为 `cacheWarming: 'off'`；模型回退与 reminder 次数仍由 `promptWithReminders()` 控制，总体记忆压缩由 `ReplyAgent` 自行执行
 - **system prompt 与工具**：通过内联 extension 的 `before_agent_start` 返回 `buildSystemPrompt()` 生成的文本（`DefaultResourceLoader` 不加载项目 extensions/skills/prompt templates/themes/上下文文件）；`createAgentSession()` 使用 `noTools: 'builtin'` 仅保留自定义工具，`reply`、`search_memory`、`ask_image`、表情包工具与群管理工具以 `ToolDefinition` 传入 `customTools`；`session.prompt()` 使用 `expandPromptTemplates: false`
 - **assistant 结果采集**：`AgentSession.prompt()` 返回 `Promise<void>`，本轮最后一条 assistant 消息由 `message_end` 事件记录，`promptWithReminders()` 据此判断 `stopReason`、`errorMessage` 与 `usage`
+- **消息轮标记**：`promptAndCollect()` 在 `startsTurn` 时先向会话写入 `turn-marker.ts` 定义的 `turn_start` custom entry，再追加本轮 user message。该 entry 不进入模型上下文，harness 页以它作为真实触发轮次的边界；reminder、深度研究轮与导入的历史消息不会产生该标记
 - **Graphiti 工具** (`graphiti-tool.ts`) 注册为 `ToolDefinition`，仅包含 `search_memory`（agent 不主动添加记忆；episode 由 `graphiti-episode.ts` 的 `addMessageEpisode` 和 `addMergedMessagesEpisode` 自动创建：触发回复时（合并消息，内容与模型看到的 user message 一致）、bot 回复发送后、深度研究结果产生时）
 - **图片追问工具** (`image-tool.ts`) 注册为 `ToolDefinition`，仅包含 `ask_image`（参数为图片 id 与问题）；工具按 id 查出 `images.sha256` 后调用 `DescQueue.ask()`，回答只作为工具结果返回，不改写已保存的描述；追问使用 `prompts.visionQuestionSystem` / `visionQuestionUser` / `visionQuestionAnimated`，与图片描述的 prompt 分开；消息文本中的图片以 `[image#ID: 描述]` 渲染，`ID` 为 `images` 表自增 id
 - **记忆语言**：graphiti 服务端（`graphiti/server.py`）覆写 graphiti-core 官方语言扩展点 `get_extraction_language_instruction`（docstring 声明可 override；库默认文案 "Otherwise, output English." 是英文记忆的根因），统一注入简体中文指令，经 `generate_response` 覆盖全部生成型调用（事实/摘要/去重）；专有名词/昵称/引用原文保留不翻译
@@ -304,6 +306,7 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 - `src/util/reply-prompt.ts` — 回复 system prompt 与 user message 构建
 - `src/util/reply-debug.ts` — 回复流程的 `data/debug/` 调试导出
 - `src/util/reply-agent.ts` — 回复Agent（基于 `AgentSession` 的自动 tool loop，支持 Graphiti 记忆工具多轮调用）
+- `src/util/turn-marker.ts` — 消息轮 `turn_start` custom entry 类型与数据（供 harness 页识别真实触发轮次）
 - `src/util/memory-context.ts` — 记忆关键词生成、Graphiti 检索与已注入记忆去重
 - `src/util/deep-research.ts` — 深度研究执行（模型路径 / pi rpc 路径）与开始/结果/结束系统消息写入
 - `src/util/pi-rpc-client.ts` — pi CLI rpc 模式子进程客户端（严格 JSONL 帧、prompt 提交、`agent_settled` 等待、最后一条 assistant 文本获取）

@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {SessionManager} from '@earendil-works/pi-coding-agent';
 import {runScenario} from '../runner/scenario-runner';
 import {atSegment, lastUserText, nowSeconds, textSegment} from '../runner/messages';
+import {TURN_START_CUSTOM_TYPE} from '../../../src/util/turn-marker';
 import type {ReplyToolParams} from '../fakes/openai-completions-server';
 
 function replyAction (text: string): {type: 'replyTool'; params: ReplyToolParams} {
@@ -55,6 +57,12 @@ test('合并窗口内的多条消息合并为一次回复', {timeout: 60000}, as
         assert.deepEqual(messages.map(row => row.id), [1, 2, 3, 4]);
         assert.equal(messages[3].isBot, true);
         assert.equal(env.db.lastTriggerId(1001), 3);
+
+        const metadata = env.db.harnessMetadata(1001);
+        assert.ok(metadata);
+        const markers = SessionManager.open(metadata.path).getBranch()
+            .filter(entry => entry.type === 'custom' && entry.customType === TURN_START_CUSTOM_TYPE);
+        assert.equal(markers.length, 1, '消息轮应写入一条 turn_start 标记');
     });
 });
 

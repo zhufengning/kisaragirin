@@ -12,26 +12,11 @@ if (!groupId || isNaN(groupId)) {
 
 <Layout title={formatGroupTitle(groupId, 'Harness 日志')}>
     <div class="harness-page" data-group-id={groupId}>
-        <header class="page-header">
-            <div class="page-title-row">
-                <a class="back-link" href={`/group/${groupId}`}>← 消息列表</a>
-                <h1><GroupLabel groupId={groupId} /> <span class="title-muted">Harness 日志</span></h1>
-            </div>
-            <p class="page-desc">只读查看 AgentHarness 会话分支，按角色筛选与展开长内容。</p>
-        </header>
-
-        <div class="controls">
-            <div class="filter-group" role="tablist" aria-label="条目筛选">
-                <button class="filter-btn active" data-filter="all" type="button">全部</button>
-                <button class="filter-btn" data-filter="user" type="button">User</button>
-                <button class="filter-btn" data-filter="assistant" type="button">Assistant</button>
-                <button class="filter-btn" data-filter="tool" type="button">Tool</button>
-                <button class="filter-btn" data-filter="compaction" type="button">Compaction</button>
-            </div>
-            <div class="controls-right">
-                <span id="entry-count" class="entry-count"></span>
-                <button id="refresh-btn" class="refresh-btn" type="button">刷新</button>
-            </div>
+        <div class="page-bar">
+            <a class="back-link" href={`/group/${groupId}`}>← 消息列表</a>
+            <h1><GroupLabel groupId={groupId} /></h1>
+            <span id="entry-count" class="entry-count"></span>
+            <button id="refresh-btn" class="refresh-btn" type="button">刷新</button>
         </div>
 
         <div id="loading" class="loading" style="display: block;">加载中...</div>
