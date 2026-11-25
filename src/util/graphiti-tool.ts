@@ -2,40 +2,48 @@ import {Type} from 'typebox';
 import {defineTool, type ToolDefinition} from '@earendil-works/pi-coding-agent';
 import type {GraphitiClient} from './graphiti-client';
 import {Logger} from '@lib/util/logger';
-
-const searchMemorySchema = Type.Object({
-    query: Type.String({description: '用自然语言描述你想搜索的记忆，例如"小明之前说过喜欢什么运动？"或"与Deepseek相关的技术讨论"'})
-});
+import {prompts} from '~/prompts';
 
 export function createGraphitiTools (client: GraphitiClient, _logLevel: string, groupId: number): ToolDefinition[] {
     const logger = new Logger();
     const groupName = `group-${groupId}`;
+    const factParameterDescriptions = prompts.searchFactToolParameterDescriptions();
+    const entityParameterDescriptions = prompts.searchEntityToolParameterDescriptions();
 
-    const searchMemoryTool = defineTool({
-        name: 'search_memory',
-        label: '搜索记忆',
-        description: '搜索与你相关的历史记忆。当你需要回忆用户的偏好、过去提到的事实、或之前对话中的关键信息时使用此工具。',
-        parameters: searchMemorySchema,
+    const searchFactSchema = Type.Object({
+        query: Type.String({description: factParameterDescriptions.query})
+    });
+
+    const searchFactTool = defineTool({
+        name: 'search_fact',
+        label: '搜索事实',
+        description: prompts.searchFactToolDescription(),
+        parameters: searchFactSchema,
         async execute (_toolCallId, params) {
             try {
-                logger.debug(`[Graphiti] search query="${params.query}" group=${groupName}`);
+                logger.debug(`[Graphiti] search_fact query="${params.query}" group=${groupName}`);
                 const results = await client.search(params.query, groupName, 10);
-                const memories = results.results
-                    .map(e => {
-                        const timeInfo = e.valid_at ? ` (${e.valid_at.split('T')[0]})` : '';
-                        return `- ${e.fact}${timeInfo}`;
-                    })
-                    .join('\n');
-                const output = memories || '未找到相关记忆。';
-                logger.debug(`[Graphiti] search found ${results.count} memories`);
+                const factLines = results.results.map(result => {
+                    const timeInfo = result.valid_at ? ` (${result.valid_at.split('T')[0]})` : '';
+                    return `- ${result.fact}${timeInfo}`;
+                });
+                logger.debug(`[Graphiti] search_fact found ${results.count} facts`);
                 return {
-                    content: [{type: 'text', text: output}],
+                    content: [{
+                        type: 'text',
+                        text: factLines.length > 0 ?
+                            factLines.join('\n') :
+                            prompts.searchFactEmpty()
+                    }],
                     details: {count: results.count}
                 };
             } catch (e) {
-                logger.error('[Graphiti] search error:', e);
+                logger.error('[Graphiti] search_fact error:', e);
                 return {
-                    content: [{type: 'text', text: `搜索记忆失败: ${e instanceof Error ? e.message : String(e)}`}],
+                    content: [{
+                        type: 'text',
+                        text: prompts.searchFactFailed(e instanceof Error ? e.message : String(e))
+                    }],
                     details: {count: 0},
                     isError: true
                 };
@@ -43,5 +51,45 @@ export function createGraphitiTools (client: GraphitiClient, _logLevel: string, 
         }
     });
 
-    return [searchMemoryTool];
+    const searchEntitySchema = Type.Object({
+        query: Type.String({description: entityParameterDescriptions.query})
+    });
+
+    const searchEntityTool = defineTool({
+        name: 'search_entity',
+        label: '搜索实体',
+        description: prompts.searchEntityToolDescription(),
+        parameters: searchEntitySchema,
+        async execute (_toolCallId, params) {
+            try {
+                logger.debug(`[Graphiti] search_entity query="${params.query}" group=${groupName}`);
+                const results = await client.searchNodes(params.query, groupName, 10);
+                const entityLines = results.nodes.map(node => (node.summary ?
+                    `- ${node.name}：${node.summary}` :
+                    `- ${node.name}`));
+                logger.debug(`[Graphiti] search_entity found ${results.count} entities`);
+                return {
+                    content: [{
+                        type: 'text',
+                        text: entityLines.length > 0 ?
+                            entityLines.join('\n') :
+                            prompts.searchEntityEmpty()
+                    }],
+                    details: {count: results.count}
+                };
+            } catch (e) {
+                logger.error('[Graphiti] search_entity error:', e);
+                return {
+                    content: [{
+                        type: 'text',
+                        text: prompts.searchEntityFailed(e instanceof Error ? e.message : String(e))
+                    }],
+                    details: {count: 0},
+                    isError: true
+                };
+            }
+        }
+    });
+
+    return [searchFactTool, searchEntityTool];
 }

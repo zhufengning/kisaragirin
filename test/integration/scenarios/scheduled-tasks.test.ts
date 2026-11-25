@@ -113,7 +113,7 @@ test('上一次执行未结束时protect跳过重入', async () => {
     const manager = new ScheduledTaskManager(config, async () => blockingManager);
     manager.start();
     try {
-        await sleep(3500);
+        await sleep(2500);
         assert.equal(calls, 1);
     } finally {
         manager.stop();

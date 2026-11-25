@@ -34,14 +34,14 @@ function errorRule (): ModelResponseRule {
     return {action: {type: 'httpError', status: 400, body: {error: {message: 'bad request'}}}};
 }
 
-test('模型多次调用search_memory后回复，多消息逐条发送并解析引用', {timeout: 150000}, async () => {
+test('模型多次调用search_fact后回复，多消息逐条发送并解析引用', {timeout: 150000}, async () => {
     await runScenario({
         name: 'tools-memory-loop',
         groups: [1001],
         channels: {
             primary: [
-                toolRule('search_memory', {query: '小明喜欢什么'}),
-                toolRule('search_memory', {query: '小明的偏好'}),
+                toolRule('search_fact', {query: '小明喜欢什么'}),
+                toolRule('search_fact', {query: '小明的偏好'}),
                 replyRule([{text: '第一条回复', ref: 1}, {text: '第二条回复'}])
             ]
         },
@@ -108,8 +108,8 @@ test('非reply工具超过轮数上限后阻止并进入reminder失败处理', {
         maxToolCallRounds: 1,
         channels: {
             primary: [
-                toolRule('search_memory', {query: '第一次'}),
-                toolRule('search_memory', {query: '第二次'}),
+                toolRule('search_fact', {query: '第一次'}),
+                toolRule('search_entity', {query: '第二次'}),
                 textRule('不使用reply'),
                 textRule('仍然不使用reply'),
                 textRule('最后一次也不使用reply')

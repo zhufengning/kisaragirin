@@ -22,6 +22,7 @@ export interface TestConfigOverrides {
     compactMaxChars?: number;
     stickerMaxCount?: number;
     contextWindow?: number;
+    supportsStrictMode?: boolean;
     visionConcurrency?: number;
     visionMaxFrames?: number;
     visionThinkingLevel?: ThinkingLevel;
@@ -45,7 +46,12 @@ export interface TestConfigInput extends TestConfigOverrides {
     logFile: string;
 }
 
-function testModel (id: string, baseUrl: string, contextWindow: number): Model<'openai-completions'> {
+function testModel (
+    id: string,
+    baseUrl: string,
+    contextWindow: number,
+    supportsStrictMode: boolean
+): Model<'openai-completions'> {
     return {
         id,
         name: id,
@@ -56,7 +62,8 @@ function testModel (id: string, baseUrl: string, contextWindow: number): Model<'
         input: ['text', 'image'],
         cost: {input: 0, output: 0, cacheRead: 0, cacheWrite: 0},
         contextWindow,
-        maxTokens: 8192
+        maxTokens: 8192,
+        compat: {supportsStrictMode}
     };
 }
 
@@ -78,7 +85,9 @@ export function createTestConfig (input: TestConfigInput): AppConfig {
     const models: Record<string, ModelEntry> = {};
     for (const [key, id] of Object.entries(modelKeyToId)) {
         models[key] = {
-            model: testModel(id, input.openAiBaseUrl, input.contextWindow ?? 200000),
+            model: testModel(
+                id, input.openAiBaseUrl, input.contextWindow ?? 200000,
+                input.supportsStrictMode ?? true),
             apiKey: 'test-api-key'
         };
     }

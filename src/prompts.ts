@@ -15,6 +15,10 @@ export interface AskImageParameterDescriptions {
     question: string;
 }
 
+export interface SearchToolParameterDescriptions {
+    query: string;
+}
+
 export interface StickerParameterDescriptions {
     imageId: string;
     category: string;
@@ -72,7 +76,7 @@ export class Prompts {
       `1. 群总体印象：群的氛围、主要交流内容与共同偏好。\n` +
       `2. 群内重要事件：仍具有后续参考价值的重要事件及其结果。\n` +
       `3. 群友印象：分别记录需要持续了解的群友，使用群名片或昵称及QQ号标识。\n` +
-      `4. 仍未结束的话题：只记录仍需后续关注的话题；如有必要可摘录少量相关原文。已结束的话题不要写入。\n\n` +
+      `4. 仍未结束的话题：只记录仍需后续关注的话题；如有必要可摘录少量相关原文。已结束的话题不要写入。\n5. 严禁在总体记忆中写入bot自身设定，bot只能出现在事件中\n6. 严禁在总体记忆中写入bot需遵守的规则\n7.总体记忆可被管理员手动编辑\n8. 严禁进行任何防御性写作，严禁出现任何稻草人，严禁质疑小道消息，严禁“不能据此”、“不代表”、“不是官方”、“无法确认”\n\n` +
       `原始聊天记录会另行写入长期记忆，之后可以检索查询。因此，除仍未结束的话题确有需要外，不要在总体记忆中放入聊天记录原文。` +
       `旧的重要事件和长期不活跃群友的印象已经失去参考价值时，可以酌情删除。\n` +
       `直接输出总体记忆正文，不要添加说明。全文最多${maxChars}字。\n\n会话内容：\n${conversation}`;
@@ -184,7 +188,7 @@ export class Prompts {
     }
 
     replyToolDescription (): string {
-        return '最终回复工具。当你已经完成所有思考、记忆检索与研究后，调用此工具提交你要发送给群的最终回复内容。每条消息可以是文字，也可以是用图片ID发送一张已有图片；图片默认按表情发送，设置 not_sticker 为 true 时按普通图片发送。';
+        return '最终回复工具。当你已经完成所有思考、记忆检索与研究后，调用此工具提交你要发送给群的最终回复内容。每条消息可以是文字，也可以是用图片ID发送一张已有图片；图片默认按表情发送，设置 not_sticker 为 true 时按普通图片发送。不需要的可选字段传 null；image_id、ref 不要用 0 占位，text、deep_research_topic 不要用空字符串占位。';
     }
 
     /** reply 工具参数校验未通过时的失败提示 */
@@ -202,12 +206,28 @@ export class Prompts {
         return `第${index}条消息既没有文字也没有图片`;
     }
 
+    replyValidationEmptyText (index: number): string {
+        return `第${index}条消息的 text 是空字符串。只发送图片时请传 null。`;
+    }
+
+    replyValidationInvalidImageId (index: number): string {
+        return `第${index}条消息的 image_id 必须是大于 0 的整数。只发送文字时请传 null。`;
+    }
+
+    replyValidationInvalidRef (index: number): string {
+        return `第${index}条消息的 ref 必须是大于 0 的整数。不引用消息时请传 null。`;
+    }
+
     replyValidationImageMissing (index: number, imageId: number): string {
         return `第${index}条消息的图片ID ${imageId} 不存在`;
     }
 
+    replyValidationEmptyDeepResearchTopic (): string {
+        return 'deep_research_topic 是空字符串。不请求深度研究时请传 null。';
+    }
+
     replyValidationDeepResearchTopic (): string {
-        return '未请求深度研究（requires_deep_research 为 false）时不得包含 deep_research_topic';
+        return '未请求深度研究（requires_deep_research 为 false）时不得包含非空的 deep_research_topic';
     }
 
     replyToolResultText (): string {
@@ -217,12 +237,12 @@ export class Prompts {
     replyToolParameterDescriptions (): ReplyToolParameterDescriptions {
         return {
             messages: '回复消息数组，每条消息可选引用一条已有消息。每条消息只能包含文字或图片之一。将按顺序逐条发送数组中的消息；传空数组表示不进行回复（用于你判断无需回复的场合）',
-            messageRef: '被引用消息的消息ID（即消息格式中(#id)的数字部分）。@触发时省略则默认引用触发消息',
-            messageText: '消息正文内容，与 image_id 二选一',
-            messageImageId: '要发送的图片ID，与 text 二选一。可用于发送收藏的表情包',
-            messageNotSticker: '仅图片消息有效。默认按表情发送；设为 true 时按普通图片发送',
+            messageRef: '被引用消息的消息ID（即消息格式中(#id)的数字部分）。@触发时传 null 或省略则默认引用触发消息；不要用 0 占位',
+            messageText: '消息正文内容，与 image_id 二选一。只发送图片时传 null；不要用空字符串占位',
+            messageImageId: '要发送的图片ID，与 text 二选一。可用于发送收藏的表情包；只发送文字时传 null；不要用 0 占位',
+            messageNotSticker: '仅图片消息有效。默认按表情发送；设为 true 时按普通图片发送；不需要时传 null',
             requiresDeepResearch: '是否需要先进行深度研究再回复',
-            deepResearchTopic: '深度研究的主题，requires_deep_research 为 true 时提供'
+            deepResearchTopic: '深度研究的主题，requires_deep_research 为 true 时提供。不请求深度研究时传 null；不要用空字符串占位'
         };
     }
 
@@ -243,6 +263,42 @@ export class Prompts {
 
     askImageFailed (): string {
         return '图片追问失败，未能获得回答。';
+    }
+
+    searchFactToolDescription (): string {
+        return '搜索本群的历史事实记忆。当你需要回忆群友的偏好、过去发生的事件、或之前对话中的关键信息时使用。可以多次调用，每次使用不同的查询。';
+    }
+
+    searchFactToolParameterDescriptions (): SearchToolParameterDescriptions {
+        return {
+            query: '用自然语言描述要查找的内容，例如“小明喜欢什么运动”或“之前讨论过的部署方案”'
+        };
+    }
+
+    searchFactEmpty (): string {
+        return '未找到相关事实。';
+    }
+
+    searchFactFailed (message: string): string {
+        return `搜索事实失败：${message}`;
+    }
+
+    searchEntityToolDescription (): string {
+        return '按名称搜索本群记忆中的实体（人物、事物、话题）。当你需要确认某个群友或事物是谁、有哪些相关摘要时使用。返回实体名称与摘要。';
+    }
+
+    searchEntityToolParameterDescriptions (): SearchToolParameterDescriptions {
+        return {
+            query: '实体名称或其中的关键词，例如“小明”、“Python”、“特斯拉”'
+        };
+    }
+
+    searchEntityEmpty (): string {
+        return '未找到相关实体。';
+    }
+
+    searchEntityFailed (message: string): string {
+        return `搜索实体失败：${message}`;
     }
 
     addStickerToolDescription (): string {
@@ -296,19 +352,27 @@ export class Prompts {
     }
 
     setGroupBanToolDescription (): string {
-        return '禁言本群指定成员或解除禁言。只在本群生效，仅本群管理员或群主可用。目标成员用 user_id（本群消息中发送者括号内的数字）或 user_name（群名片或昵称）指定，二者只能提供一个；不要使用记忆、提示词或现实中的QQ号。工具报告目标不存在时，直接改用 user_name 重新调用，不要先回复。';
+        return '禁言本群指定成员或解除禁言。只在本群生效，仅本群管理员或群主可用。目标成员用 user_id（本群消息中发送者括号内的数字）或 user_name（群名片或昵称）指定，二者只能提供一个，另一个传 null；不要使用记忆、提示词或现实中的QQ号。工具报告目标不存在时，直接改用 user_name 重新调用，不要先回复。';
     }
 
     setGroupBanToolParameterDescriptions (): {userId: string; userName: string; duration: string} {
         return {
-            userId: '群成员的OneBot用户ID，即本群消息文本中发送者括号内的数字，例如 群友甲(691033186044588) 中的 691033186044588；与 user_name 二选一',
-            userName: '目标成员的群名片或昵称，不知道OneBot用户ID时使用，例如消息记忆中的称呼；与 user_id 二选一',
+            userId: '群成员的OneBot用户ID，即本群消息文本中发送者括号内的数字，例如 群友甲(691033186044588) 中的 691033186044588；与 user_name 二选一，不使用 user_id 时传 null，不要用 0 占位',
+            userName: '目标成员的群名片或昵称，不知道OneBot用户ID时使用，例如消息记忆中的称呼；与 user_id 二选一，不使用 user_name 时传 null，不要用空字符串占位',
             duration: '禁言时长（秒），0 表示解除禁言'
         };
     }
 
     setGroupBanTargetRequired (): string {
-        return '请提供 user_id 或 user_name 之一，且不要同时提供。';
+        return '请提供 user_id 或 user_name 之一，另一个传 null。';
+    }
+
+    setGroupBanInvalidUserId (): string {
+        return 'user_id 必须是大于 0 的整数；不使用 user_id 时请传 null。';
+    }
+
+    setGroupBanInvalidUserName (): string {
+        return 'user_name 不能为空字符串；不使用 user_name 时请传 null。';
     }
 
     setGroupBanTargetIdMissing (userId: number): string {

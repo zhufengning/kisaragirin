@@ -186,19 +186,44 @@ export async function createGroupAdminTools (
 
     const banDescriptions = prompts.setGroupBanToolParameterDescriptions();
     const setGroupBanSchema = Type.Object({
-        user_id: Type.Optional(Type.Number({description: banDescriptions.userId})),
-        user_name: Type.Optional(Type.String({description: banDescriptions.userName})),
+        user_id: Type.Optional(Type.Union([
+            Type.Number(),
+            Type.Null()
+        ], {description: banDescriptions.userId})),
+        user_name: Type.Optional(Type.Union([
+            Type.String(),
+            Type.Null()
+        ], {description: banDescriptions.userName})),
         duration: Type.Number({description: banDescriptions.duration})
-    });
+    }, {additionalProperties: false});
 
     const setGroupBanTool = defineTool<typeof setGroupBanSchema, SetGroupBanDetails>({
         name: 'set_group_ban',
         label: '禁言群成员',
         description: prompts.setGroupBanToolDescription(),
         parameters: setGroupBanSchema,
+        constrainedSampling: {type: 'json_schema', strict: 'prefer'},
         async execute (_toolCallId, params) {
-            const userId = typeof params.user_id === 'number' ? params.user_id : undefined;
-            const userName = typeof params.user_name === 'string' ? params.user_name.trim() : '';
+            const rawUserId = params.user_id;
+            const rawUserName = params.user_name;
+            const userId = typeof rawUserId === 'number' ? rawUserId : undefined;
+            const userName = typeof rawUserName === 'string' ? rawUserName.trim() : '';
+
+            if (typeof rawUserId === 'number' &&
+                (!Number.isInteger(rawUserId) || rawUserId < 1)) {
+                return {
+                    content: [{type: 'text', text: prompts.setGroupBanInvalidUserId()}],
+                    details: {duration: params.duration},
+                    isError: true
+                };
+            }
+            if (typeof rawUserName === 'string' && userName.length === 0) {
+                return {
+                    content: [{type: 'text', text: prompts.setGroupBanInvalidUserName()}],
+                    details: {duration: params.duration},
+                    isError: true
+                };
+            }
             if ((userId === undefined) === (userName.length === 0)) {
                 return {
                     content: [{type: 'text', text: prompts.setGroupBanTargetRequired()}],

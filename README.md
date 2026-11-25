@@ -6,7 +6,7 @@
 
 - 群消息与图片存档：图片下载去重后由视觉模型生成描述，模型可在回复中按图片追问细节
 - 自动回复：被 @ 时触发，长时间无人说话时按概率触发
-- 多轮回复与深度研究：模型可先检索资料再回复，也可在回复后连续追加研究轮次
+- 多轮回复与深度研究：模型可先检索资料再回复，也可在回复后连续追加研究轮次；回复参数的可选字段用 null 表示不使用，0 与空字符串会被拒绝并提示重新提交
 - 按群定时任务：crontab 表达式触发，可在回复前先完成一次研究
 - 长期记忆：Graphiti 事实在回复前自动检索；群总体记忆每日压缩，上下文过长时也会压缩，压缩后带着总体印象继续对话
 - 历史消息导入：新群的会话从最新消息开始，需要更早的上下文时在面板按日期范围导入
@@ -41,7 +41,7 @@ pnpm web:build && pnpm start
 - `input.group_names`：按群号配置群名称备注，webui 显示群名称与小字号群号
 - `input.scheduled_tasks`：按群的定时任务
 - `web`：面板监听地址、账号与密码
-- `ai.models` / `ai.assignments`：模型定义与用途分配；assignment 可以写成单个模型 key、失败时依次尝试的模型数组，或按时间段选择模型的 `slots`
+- `ai.models` / `ai.assignments`：模型定义与用途分配；assignment 可以写成单个模型 key、失败时依次尝试的模型数组，或按时间段选择模型的 `slots`。模型端点支持严格 JSON Schema 工具调用时，在 `model.compat.supportsStrictMode` 中开启
 - `ai.assignments.deep_research`：字符串表示用 bot 自己的模型完成研究；对象形式交给 pi CLI 子进程，使用该子进程自己的模型与联网工具
 - `ai.assignments.memory_keyword` / `ai.memoryKeyword` / `ai.graphiti`：记忆检索与 Graphiti 服务连接；未配置 `ai.graphiti` 时不启用长期记忆
 - 图片预处理、思考级别、记忆压缩比例与字数上限、表情包数量上限、深度研究轮数、闲时触发检查、调试导出等开关同样在 `input` 中，默认值见 `config.example.ts`

@@ -6,14 +6,14 @@
 - 群消息采集（按群串行入库：每群一条 promise 链，保证数据库自增 id 与消息真实到达顺序一致，避免图片下载等入库前 await 造成乱序）
 - 消息与图片浏览
 - 图片唯一标识与追问（消息文本以 `[image#ID: 描述]` 展示图片，模型可用 `ask_image` 工具按图片 id 向 vision 模型追问细节）
-- 图片发送（`reply` 工具的每条消息可用图片 id 发送已有图片）与工具调用校验（文字与图片不能同时出现在一条消息、未请求深度研究时不得包含主题；校验失败返回提示且不发送）
+- 图片发送（`reply` 工具的每条消息可用图片 id 发送已有图片）与工具调用校验（文字与图片不能同时出现在一条消息、未请求深度研究时不得包含非空主题；可选字段不使用传 null，`ref`/`image_id` 为 0 或 `text`/`deep_research_topic` 为空字符串会被拒绝；校验失败返回提示且不发送）
 - 表情包收藏（`add_sticker` / `remove_sticker`，所有群共享同一个库，数量上限可配置；收藏列表在每次压缩后注入会话头部）
-- 群管理（`set_group_ban` / `delete_msg`，用 `get_group_member_info` 查询 bot 自己的平台角色，为 `admin` 或 `owner` 时才注册；禁言目标可用 OneBot 用户ID 或群名片/昵称指定）
+- 群管理（`set_group_ban` / `delete_msg`，用 `get_group_member_info` 查询 bot 自己的平台角色，为 `admin` 或 `owner` 时才注册；禁言目标可用 OneBot 用户ID 或群名片/昵称指定，另一个字段传 null）
 - @触发回复（支持merge_window合并）
 - 闲时触发回复（沉默定时器 + 概率抽卡）
 - 按群定时任务触发（crontab-like，支持触发前预研究）
 - 多轮回复（回合链：消息轮 + 可链式的深度研究轮，轮数上限可配置；模型可返回空消息数组主动选择不回复）
-- AgentSession tool loop（`reply` 工具结束对话，支持消息数组与可选引用，`search_memory` 可在 loop 中多次调用）
+- AgentSession tool loop（`reply` 工具结束对话，支持消息数组与可选引用，`search_fact` / `search_entity` 可在 loop 中多次调用）
 - 群总体记忆压缩（每日04:00、上下文比例或手动触发；更新数据库后更换 session 并在顶部插入总体记忆）
 - 特殊消息类型（前情提要、系统消息）
 - KV Store（持久化群元数据）
@@ -87,7 +87,7 @@ src/
     reply-agent.ts      -- 回复Agent（基于 `AgentSession` 的自动 tool loop）
     pi-rpc-client.ts    -- pi CLI rpc 模式子进程客户端（深度研究）
     scheduled-tasks.ts  -- Croner 定时任务调度，按群触发 ReplyManager
-    graphiti-tool.ts    -- Graphiti 记忆工具（仅 search_memory），注册为 ToolDefinition 供 reply-agent 调用
+    graphiti-tool.ts    -- Graphiti 记忆工具（search_fact / search_entity），注册为 ToolDefinition 供 reply-agent 调用
     graphiti-client.ts  -- Graphiti Node.js 客户端（通过 stdio JSON-RPC 与 Python 服务通信）
     graphiti-episode.ts -- Graphiti episode 创建辅助（群消息 / bot 回复 / 深度研究结果共用）
   prompts.ts            -- `Prompts` 类：所有 LLM prompt 的统一入口（默认值，可被 `input.prompts` 覆盖）
@@ -159,8 +159,8 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
     database-inspector.ts -- better-sqlite3 只读数据库检查器
     messages.ts         -- OneBot 消息段构造与请求文本提取
   scenarios/            -- 调度场景（ingress-order / at-merge / silence / queue-fifo / watermark /
-                           scheduled / scheduled-tasks / tools-research / image-ask / sticker / admin-tools /
-                           failures / graphiti / desc-queue / restart / memory-edit）
+                           scheduled / scheduled-tasks / tools-research / reply-schema / image-ask / sticker /
+                           admin-tools / failures / graphiti / desc-queue / restart / memory-edit）
 ```
 
 ### 关键组件关系
@@ -199,19 +199,19 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 - **回复 Agent** (`reply-agent.ts`) 使用 `@earendil-works/pi-coding-agent` 的 `AgentSession`（`createAgentSession()` 创建），会话历史由 `SessionManager` 管理
 - `AgentSession` 自动处理 tool loop：LLM 调用工具 → 执行 → 结果回传 → 继续对话，支持多轮工具调用
 - **会话运行策略**：`SettingsManager.inMemory()` 关闭自动 retry 与 SDK 自动 compact（`retry.enabled: false`、`compaction.enabled: false`）、缓存预热为 `cacheWarming: 'off'`；模型回退与 reminder 次数仍由 `promptWithReminders()` 控制，总体记忆压缩由 `ReplyAgent` 自行执行
-- **system prompt 与工具**：通过内联 extension 的 `before_agent_start` 返回 `buildSystemPrompt()` 生成的文本（`DefaultResourceLoader` 不加载项目 extensions/skills/prompt templates/themes/上下文文件）；`createAgentSession()` 使用 `noTools: 'builtin'` 仅保留自定义工具，`reply`、`search_memory`、`ask_image`、表情包工具与群管理工具以 `ToolDefinition` 传入 `customTools`；`session.prompt()` 使用 `expandPromptTemplates: false`
+- **system prompt 与工具**：通过内联 extension 的 `before_agent_start` 返回 `buildSystemPrompt()` 生成的文本（`DefaultResourceLoader` 不加载项目 extensions/skills/prompt templates/themes/上下文文件）；`createAgentSession()` 使用 `noTools: 'builtin'` 仅保留自定义工具，`reply`、`search_fact`、`search_entity`、`ask_image`、表情包工具与群管理工具以 `ToolDefinition` 传入 `customTools`；`session.prompt()` 使用 `expandPromptTemplates: false`。`reply` 与 `set_group_ban` 配置 `constrainedSampling: {type: 'json_schema', strict: 'prefer'}`；模型启用 `compat.supportsStrictMode` 时，pi 把可选字段转换为 required + nullable 并在请求中发送 `strict: true`，未启用时使用普通 schema；系统提示中的工具 schema 由 `makeStrictJsonSchema` 渲染为 required + nullable 形态，端点不支持 strict 时实际请求使用普通 schema，业务校验仍拒绝 0 与空字符串
 - **assistant 结果采集**：`AgentSession.prompt()` 返回 `Promise<void>`，本轮最后一条 assistant 消息由 `message_end` 事件记录，`promptWithReminders()` 据此判断 `stopReason`、`errorMessage` 与 `usage`
 - **消息轮标记**：`promptAndCollect()` 在 `startsTurn` 时先向会话写入 `turn-marker.ts` 定义的 `turn_start` custom entry，再追加本轮 user message。该 entry 不进入模型上下文，harness 页以它作为真实触发轮次的边界；reminder、深度研究轮与导入的历史消息不会产生该标记
-- **Graphiti 工具** (`graphiti-tool.ts`) 注册为 `ToolDefinition`，仅包含 `search_memory`（agent 不主动添加记忆；episode 由 `graphiti-episode.ts` 的 `addMessageEpisode` 和 `addMergedMessagesEpisode` 自动创建：触发回复时（合并消息，内容与模型看到的 user message 一致）、bot 回复发送后、深度研究结果产生时）
+- **Graphiti 工具** (`graphiti-tool.ts`) 注册两个 `ToolDefinition`：`search_fact`（自然语言查询，调用 `search`，返回事实列表）与 `search_entity`（实体名称或关键词，调用 `search_nodes`，返回实体名称与摘要）；agent 不主动添加记忆；episode 由 `graphiti-episode.ts` 的 `addMessageEpisode` 和 `addMergedMessagesEpisode` 自动创建：触发回复时（合并消息，内容与模型看到的 user message 一致）、bot 回复发送后、深度研究结果产生时
 - **图片追问工具** (`image-tool.ts`) 注册为 `ToolDefinition`，仅包含 `ask_image`（参数为图片 id 与问题）；工具按 id 查出 `images.sha256` 后调用 `DescQueue.ask()`，回答只作为工具结果返回，不改写已保存的描述；追问使用 `prompts.visionQuestionSystem` / `visionQuestionUser` / `visionQuestionAnimated`，与图片描述的 prompt 分开；消息文本中的图片以 `[image#ID: 描述]` 渲染，`ID` 为 `images` 表自增 id
 - **记忆语言**：graphiti 服务端（`graphiti/server.py`）覆写 graphiti-core 官方语言扩展点 `get_extraction_language_instruction`（docstring 声明可 override；库默认文案 "Otherwise, output English." 是英文记忆的根因），统一注入简体中文指令，经 `generate_response` 覆盖全部生成型调用（事实/摘要/去重）；专有名词/昵称/引用原文保留不翻译
 - **JSON 输出修复**：graphiti 服务端在传输层补丁 `AsyncOpenAI.chat.completions.create`，用 jsonrepair（`graphiti/json_repair.js`，经 pythonmonkey 加载并用 `require` 解析 bot 的 `node_modules/jsonrepair`）修复模型返回的非法 JSON：markdown 围栏、被 max_tokens 截断、缺失括号等；jsonrepair 不接受根值之后的额外内容，此时按其 `JSONRepairError.position` 截断后重试。修复结果与原内容相同或修复失败时保持原样，交给 graphiti-core 自身的重试与报错路径
 - **不发送 response_format**：`ai.graphiti.llm.structured_output_mode` 为 `none` 时，graphiti 服务端在传输层从请求体中移除 `response_format`，同时把客户端按 json_object 模式构造，使 graphiti-core 把 pydantic schema 拼入 prompt 末尾
 - 记忆工具在 tool loop 中可被多次调用（先搜索 → 看到结果 → 决定再搜索别的）
-- **自动记忆搜索**：配置 `ai.assignments.memory_keyword` 后，`memory-context.ts` 每次触发回复时自动调用指定模型从全部最新消息生成搜索关键词（自然语言查询 + 实体名称），查询走 `search`；`ai.memoryKeyword.enable_entity_search` 为 true 时实体走 `search_nodes`，结果按「事实」与「相关实体」两节各取前 10 条注入，默认关闭（仅注入事实列表），注入位置为最后一条 user message 末尾
-- **回复工具** (`reply`) 设置 `terminate: true`，参数 `messages` 为消息数组（每条含 `text` 或 `image_id`，可选 `ref` 指向被引用消息的数据库 id；图片默认按表情发送，设置 `not_sticker: true` 时按普通图片发送），被调用后 Agent loop 立即退出；`messages` 传空数组表示模型主动选择不回复（合法结果，不视为失败）。工具调用前校验：一条消息不能同时包含文字和图片、必须有文字或图片、图片 id 必须存在、未请求深度研究时不得包含 `deep_research_topic`；未通过时返回失败提示（逐条列出违反的规则）且不发送，模型可在同一 loop 中修正后重新调用
+- **自动记忆搜索**：配置 `ai.assignments.memory_keyword` 后，`memory-context.ts` 每次触发回复时自动调用指定模型从全部最新消息生成搜索关键词（自然语言查询 + 实体名称），查询走 `search`；`ai.memoryKeyword.enable_entity_search` 为 true 时实体走 `search_nodes`，结果按「事实」与「相关实体」两节各取前 10 条注入，默认关闭（仅注入事实列表），注入位置为最后一条 user message 末尾；该开关只控制自动检索，与 `search_fact` / `search_entity` 工具无关
+- **回复工具** (`reply`) 设置 `terminate: true`，参数 `messages` 为消息数组（每条含 `text` 或 `image_id`，可选 `ref` 指向被引用消息的数据库 id；图片默认按表情发送，设置 `not_sticker: true` 时按普通图片发送），被调用后 Agent loop 立即退出；`messages` 传空数组表示模型主动选择不回复（合法结果，不视为失败）。`ref`、`text`、`image_id`、`not_sticker`、`deep_research_topic` 为 nullable 字段，模型不使用某字段时传 null；工具配置 strict 约束采样，模型端点不支持严格 JSON Schema 时使用普通 nullable schema。工具调用前校验：一条消息不能同时包含文字和图片、必须有文字或图片、图片 id 必须存在、`ref` 与 `image_id` 必须为正整数、`text` 与 `deep_research_topic` 不得为空字符串、未请求深度研究时不得包含非空 `deep_research_topic`；未通过时返回失败提示（逐条列出违反的规则）且不发送，模型可在同一 loop 中修正后重新调用
 - **表情包收藏工具** (`sticker-tool.ts`) 注册 `add_sticker`（图片 id、分类、备注）与 `remove_sticker`（图片 id）两个 `ToolDefinition`；收藏全局保存在 `kv_store` 的 `stickers`（JSON 数组，按收藏顺序），所有群共享，数量上限由 `input.sticker_max_count` 控制（默认 50），重复收藏同一图片时更新分类与备注；首次读取时合并旧版按群收藏并删除旧键。每次压缩更换会话时读取最新列表写入会话头部；压缩时头部消息不计入聊天内容，表情包列表不进入总体记忆摘要
-- **群管理工具** (`group-admin-tool.ts`) 注册 `set_group_ban`（目标成员用 `user_id`（消息中发送者括号内的数字）或 `user_name`（群名片/昵称）指定，禁言秒数 `duration` 为 0 解除禁言；先从消息库的历史群名片/昵称解析目标（qbob 等实现的成员列表可能滞后），未命中时再查 `get_group_member_list`，名称不唯一时返回候选列表，避免使用记忆中的真实QQ号）与 `delete_msg`（数据库消息 id；按该 id 查本群消息行，用其 OneBot `message_id` 调用撤回）；`ReplyAgent.create` 用 `bot.getGroupMemberInfo(groupId, selfId, true)` 查询 bot 自己的平台角色，`admin` / `owner` 时注册这两个工具，`member` 或查询失败时不注册；角色只在创建该群 `ReplyAgent` 时查询，会话期间角色变化不改变工具集合，具体操作能否执行由平台判定
+- **群管理工具** (`group-admin-tool.ts`) 注册 `set_group_ban`（目标成员用 `user_id`（消息中发送者括号内的数字）或 `user_name`（群名片/昵称）指定，二者只能提供一个，另一个传 null；`user_id` 为 0 或 `user_name` 为空字符串时返回失败提示；禁言秒数 `duration` 为 0 解除禁言；先从消息库的历史群名片/昵称解析目标（qbob 等实现的成员列表可能滞后），未命中时再查 `get_group_member_list`，名称不唯一时返回候选列表，避免使用记忆中的真实QQ号）与 `delete_msg`（数据库消息 id；按该 id 查本群消息行，用其 OneBot `message_id` 调用撤回）；`set_group_ban` 同样配置 strict 约束采样；`ReplyAgent.create` 用 `bot.getGroupMemberInfo(groupId, selfId, true)` 查询 bot 自己的平台角色，`admin` / `owner` 时注册这两个工具，`member` 或查询失败时不注册；角色只在创建该群 `ReplyAgent` 时查询，会话期间角色变化不改变工具集合，具体操作能否执行由平台判定
 - 消息轮与深度研究轮共用回合链与工具调用轮数配额，`add_sticker` / `remove_sticker` / `set_group_ban` / `delete_msg` 等非 `reply` 工具都计入 `input.max_tool_call_rounds`
 - **回合链编排**：`GroupReplyManager.executeTask` 按 `消息轮（runMessageTurn）→ 深度研究轮（runResearchTurn，可链式）` 组织任务执行；回合的 reply 工具结果中 `requires_deep_research=true` 时进入研究轮，研究轮中可再次请求研究，直到达到 `input.max_deep_research_rounds`（默认 3）后忽略；每回合有独立的工具调用轮数配额
 - **工具调用轮数限制**：通过 `input.max_tool_call_rounds`（默认 5）限制每轮 prompt 的非 `reply` 工具调用轮数。超过上限后由内联 extension 的 `tool_call` 处理器返回 `{block: true}` 阻止后续工具执行，并发送 reminder 提示词引导模型回复
@@ -259,16 +259,17 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 - `input.prompts`：按成员覆盖 `src/prompts.ts` 中 `Prompts` 类的默认 prompt（`Partial<Prompts>`），如 `rules`（群聊回复规则）、`deepResearchSystem`（深度研究提示词）；未覆盖的成员使用 `prompts.ts` 中的通用默认值。启动时由 `src/app.ts` 调用 `applyPromptsOverrides` 应用。表情包使用与收藏规则写在 `rules` 中
 - `input.scheduled_tasks`：按群号配置的定时任务（`Record<number, ScheduledGroupTask[]>`），字段包含 `name`、`cron`、`timezone`、`prompt`、`deep_research_topic`、`enabled`
 - `ai.assignments.agent_harness`：驱动 `AgentSession` 的模型 assignment（`string | ScheduledModelAssignment`）
+- `ai.models.*.model.compat.supportsStrictMode`：模型端点支持严格 JSON Schema 工具调用时设为 `true`；`reply` 与 `set_group_ban` 的 `strict: 'prefer'` 在启用时发送 strict schema，未启用时使用普通 nullable schema，业务校验仍然拒绝 0 与空字符串
 - `ai.assignments.deep_research`：深度研究执行方式（`string | PiRpcConfig`）。字符串为 `ai.models` 中的模型 key，通过 LLM 兼容接口直接发起单次研究；对象为 pi rpc 配置，字段：`command`（pi CLI 命令，默认 `pi`）、`args`（追加在 `--mode rpc` 之后的参数，默认 `['--no-session']`）、`env`（子进程环境变量，覆盖 `process.env` 同名变量）、`cwd`（子进程工作目录，默认当前工作目录）、`timeout_ms`（单次研究超时时间，默认 1800000）
 - `ai.assignments.memory_keyword`：记忆关键词生成模型 assignment，启用后每次回复前自动搜索相关记忆注入上下文（`string | ScheduledModelAssignment`）
 - `ai.memoryKeyword`：记忆关键词生成模型的额外配置
   - `disable_thinking`：仅对 `openai-completions` 协议生效，所用模型/端点默认开启深度思考时设为 `true`，调用时注入 `thinking=disabled`，默认 `false`
   - `reasoning_effort`：仅对 `openai-responses` 协议生效，设值后注入 `reasoning.effort`，取值 `none` / `minimal` / `low` / `medium` / `high` / `xhigh` / `max`；不设置则不注入，沿用端点默认
   - `response_format`：调用时是否请求 JSON 输出格式，默认 `true`；`openai-responses` 协议用 `text: {format: {type: 'json_object'}}`，其余协议用 `response_format: {type: 'json_object'}`。端点不支持时设为 `false`，返回内容由 jsonrepair 修复后再解析
-  - `enable_entity_search`：是否启用实体搜索（`search_nodes`），默认 `false`；启用后「--- 记忆自动检索 ---」按「事实」与「相关实体」两节注入
+  - `enable_entity_search`：是否启用自动检索中的实体搜索（`search_nodes`），默认 `false`；启用后「--- 记忆自动检索 ---」按「事实」与「相关实体」两节注入。该开关只影响自动检索，`search_entity` 工具始终可用
 - `ai.assignments` 所有字段均支持 `ScheduledModelAssignment` 时段调度：配置 `slots`（含 `start`/`end`/`model`，支持跨日如 `18:00→09:00`）和 `default`，运行时按当前时间匹配第一个命中的 slot 模型，未命中则用 default；也可直接用字符串指定单一模型
 - `ai.assignments` 中模型字段（含 `slot.model` 和 `default`）均支持配置为**元组回退链**（`string[]`，即 `ModelAssignmentKey`）：API 错误时按数组顺序依次回退到下一个模型。会话回复中回退不消耗 reminder 额度，回退链耗尽后才进入 reminder 重试；记忆关键词、图片描述同理按链回退（`resolveAssignmentModels()` 返回按回退顺序排列的 `ModelEntry[]`）；深度研究为 `string | PiRpcConfig`，字符串形式是单个 `ai.models` key（不参与回退链），对象形式改由 pi rpc 执行
-- `ai.graphiti`：可选 Graphiti 配置，启用后通过 stdio JSON-RPC 连接 Python Graphiti 服务，`search_memory` 工具会加入会话；记忆自动创建（触发回复时合并消息、bot 回复发送后、深度研究结果产生时）
+- `ai.graphiti`：可选 Graphiti 配置，启用后通过 stdio JSON-RPC 连接 Python Graphiti 服务，`search_fact` 与 `search_entity` 工具会加入会话；记忆自动创建（触发回复时合并消息、bot 回复发送后、深度研究结果产生时）
 - `ai.graphiti.debug_dump_rpc`：是否 dump Graphiti JSON-RPC 报文到 `data/debug/`，默认 `false`
 - `ai.graphiti.llm.disable_thinking`：所用模型/端点默认开启深度思考时设为 `true`，server 侧给 AsyncOpenAI 客户端打补丁注入 `extra_body={"thinking": {"type": "disabled"}}`，默认 `false`
 - `ai.graphiti.llm.headers`：附加到 Graphiti LLM 请求的头部（`Record<string, string | null>`），值为 `null` 表示删除 SDK 默认头部（如 `X-Stainless-*`）；server 侧在构造 AsyncOpenAI 客户端时把 `null` 转换为 Python SDK 的 `omit` 哨兵后作为 `default_headers` 传入。该配置只作用于生成型 LLM，嵌入与重排由 graphiti-core 内部各自创建客户端，不受其影响
@@ -303,7 +304,7 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 - `src/util/reply-task.ts` — `ReplyTask` / `ScheduledReplyTask` 任务类型
 - `src/util/reply-manager.ts` — 群回复触发管理、队列与回合链编排
 - `src/util/reply-sender.ts` — 回复发送、落库、引用解析与 Graphiti episode 写入
-- `src/util/reply-prompt.ts` — 回复 system prompt 与 user message 构建
+- `src/util/reply-prompt.ts` — 回复 system prompt 与 user message 构建，工具参数使用 strict schema 渲染
 - `src/util/reply-debug.ts` — 回复流程的 `data/debug/` 调试导出
 - `src/util/reply-agent.ts` — 回复Agent（基于 `AgentSession` 的自动 tool loop，支持 Graphiti 记忆工具多轮调用）
 - `src/util/turn-marker.ts` — 消息轮 `turn_start` custom entry 类型与数据（供 harness 页识别真实触发轮次）
@@ -313,13 +314,13 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 - `src/util/harness-factory.ts` — `SessionManager` 缓存、活动会话打开、独立会话创建/切换与统一释放
 - `src/util/models-factory.ts` — 自定义 provider 注册（`ModelRuntime.registerNativeProvider`）与 assignment 解析
 - `src/util/credential-store.ts` — SDK `InMemoryCredentialStore` 实例与启动时凭据写入
-- `src/util/reply-tool.ts` — 回复工具（`reply`，`ToolDefinition`）
+- `src/util/reply-tool.ts` — 回复工具（`reply`，`ToolDefinition`），可选字段 nullable 并启用 strict 约束采样
 - `src/util/image-tool.ts` — 图片追问工具（`ask_image`，`ToolDefinition`）
 - `src/util/sticker-store.ts` — 全局表情包收藏列表的 kv_store 读写
 - `src/util/sticker-tool.ts` — 表情包收藏与取消收藏工具（`add_sticker` / `remove_sticker`）
-- `src/util/group-admin-tool.ts` — 群管理工具（`set_group_ban` / `delete_msg`），按 bot 在本群的平台角色注册
+- `src/util/group-admin-tool.ts` — 群管理工具（`set_group_ban` / `delete_msg`），按 bot 在本群的平台角色注册；`set_group_ban` 的可选目标字段 nullable 并启用 strict 约束采样
 - `src/util/scheduled-tasks.ts` — Croner 定时任务调度
-- `src/util/graphiti-tool.ts` — Graphiti 记忆工具（仅 `search_memory`），注册为 `ToolDefinition`
+- `src/util/graphiti-tool.ts` — Graphiti 记忆工具（`search_fact` / `search_entity`），注册为 `ToolDefinition`
 - `src/util/graphiti-client.ts` — Graphiti Node.js 客户端（stdio JSON-RPC 通信）
 - `src/util/graphiti-episode.ts` — Graphiti episode 创建辅助（`addMessageEpisode`，群消息 / bot 回复 / 深度研究结果共用）
 - `src/prompts.ts` — `Prompts` 类：所有 LLM prompt 的统一入口（默认值，可通过 `input.prompts` 覆盖）

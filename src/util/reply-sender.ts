@@ -154,7 +154,7 @@ export class ReplySender {
         }
 
         let preview: string;
-        if (typeof item.image_id === 'number') {
+        if (typeof item.image_id === 'number' && item.image_id > 0) {
             const rows = await this.db
                 .select({sha256: schema.images.sha256})
                 .from(schema.images)
@@ -248,7 +248,7 @@ export class ReplySender {
         prevTurn: TurnLocation | undefined,
         botCard: string | null
     ): Promise<ReplyRef> {
-        if (typeof item.ref === 'number') {
+        if (typeof item.ref === 'number' && item.ref > 0) {
             const onebotId = await this.resolveRefMessageId(item.ref);
             if (!onebotId) return {};
             return {onebotId, dbSegment: {type: 'reply', id: item.ref}};

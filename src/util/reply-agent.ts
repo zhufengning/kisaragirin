@@ -63,7 +63,7 @@ export interface TurnOutcome {
     /** reply 工具提交的消息（已过滤全空白文本）；空数组 = 模型选择不回复 */
     messages: ReplyMessageItem[];
     requiresDeepResearch: boolean;
-    deepResearchTopic?: string;
+    deepResearchTopic?: string | null;
     /** 本轮失败（API 错误或 reminder 用尽仍未调用 reply 工具），由调用方决定兜底行为 */
     failed?: boolean;
     /** 无新消息可处理（仅消息轮可能出现），调用方应静默跳过，不视为失败 */
@@ -682,7 +682,8 @@ export class ReplyAgent {
 
         // 过滤既无文字也无图片的消息；过滤后为空表示模型选择不回复
         const messages = params.messages.filter(m =>
-            (m.text ?? '').trim().length > 0 || typeof m.image_id === 'number');
+            (m.text ?? '').trim().length > 0 ||
+            (typeof m.image_id === 'number' && m.image_id > 0));
         if (messages.length === 0) {
             this.logger.info(`[ReplyAgent] [${this.groupId}] ${label} replied with empty messages (no reply)`);
         }

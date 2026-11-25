@@ -184,7 +184,7 @@ export interface AiConfig {
         reasoning_effort?: ReasoningEffort;
         /** 调用时是否请求 JSON 输出格式，默认 true；端点不支持时设为 false，返回内容改用 jsonrepair 修复 */
         response_format?: boolean;
-        /** 是否启用实体搜索（search_nodes），默认 false；启用后「--- 记忆自动检索 ---」按「事实」与「相关实体」两节注入 */
+        /** 是否启用自动检索中的实体搜索（search_nodes），默认 false；启用后「--- 记忆自动检索 ---」按「事实」与「相关实体」两节注入。该开关只影响自动检索，search_entity 工具始终可用 */
         enable_entity_search?: boolean;
     };
 }

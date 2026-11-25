@@ -102,13 +102,13 @@ test('已注入事实在下一轮作为已有记忆交给关键词模型，不�
     });
 });
 
-test('memory search失败时工具返回错误且回复继续', {timeout: 150000}, async () => {
+test('search_fact失败时工具返回错误且回复继续', {timeout: 150000}, async () => {
     await runScenario({
         name: 'graphiti-search-error',
         groups: [1001],
         channels: {
             primary: [
-                {action: {type: 'toolCall', name: 'search_memory', arguments: {query: '会失败'}}},
+                {action: {type: 'toolCall', name: 'search_fact', arguments: {query: '会失败'}}},
                 replyRule('错误后仍然回复')
             ]
         },
@@ -124,10 +124,50 @@ test('memory search失败时工具返回错误且回复继续', {timeout: 150000
         await env.oneBot.waitForGroupSendCount(1001, 1);
 
         assert.equal(env.openAI.requestCount(), 2);
-        assert.match(env.openAI.requests[1].serialized, /搜索记忆失败/);
+        assert.match(env.openAI.requests[1].serialized, /搜索事实失败/);
         const sent = env.oneBot.sentMessagesFor(1001);
         assert.deepEqual(sent[0].message[1],
             {type: 'text', data: {text: '错误后仍然回复'}});
+    });
+});
+
+test('search_entity返回实体名称与摘要后模型继续回复', {timeout: 150000}, async () => {
+    await runScenario({
+        name: 'graphiti-search-entity',
+        groups: [1001],
+        channels: {
+            primary: [
+                {action: {type: 'toolCall', name: 'search_entity', arguments: {query: '小明'}}},
+                replyRule('实体检索回复')
+            ]
+        },
+        graphiti: {
+            searchNodes: [{name: '小明', summary: ENTITY_SUMMARY}]
+        }
+    }, async env => {
+        env.oneBot.emitGroupMessage({
+            groupId: 1001,
+            segments: [atSegment(10000), textSegment('小明是谁')],
+            time: nowSeconds()
+        });
+        await env.oneBot.waitForGroupSendCount(1001, 1);
+
+        assert.equal(env.openAI.requestCount(), 2);
+        assert.match(env.openAI.requests[1].serialized, /小明/);
+        assert.match(env.openAI.requests[1].serialized, new RegExp(ENTITY_SUMMARY));
+
+        const nodeCalls = env.graphitiCalls()
+            .filter(call => call.method === 'search_nodes' && call.phase === 'start');
+        assert.equal(nodeCalls.length, 1);
+        assert.equal(nodeCalls[0].params.query, '小明');
+        assert.equal(nodeCalls[0].params.group_id, 'group-1001');
+        assert.equal(nodeCalls[0].params.num_results, 10);
+
+        const sent = env.oneBot.sentMessagesFor(1001);
+        assert.deepEqual(sent[0].message, [
+            {type: 'reply', data: {id: 1}},
+            {type: 'text', data: {text: '实体检索回复'}}
+        ]);
     });
 });
 

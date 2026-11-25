@@ -1,11 +1,16 @@
 import type {ToolDefinition} from '@earendil-works/pi-coding-agent';
 import type {AssistantMessage} from '@earendil-works/pi-ai';
+import {makeStrictJsonSchema} from '@earendil-works/pi-ai/api/constrained-sampling';
 import {messagesToString, type StoredMessage} from '~/message-format';
 import {prompts} from '~/prompts';
 import type {DescQueue} from './desc-queue';
 
-function formatToolParameters (toolSchema: ToolDefinition['parameters']): string {
-    return JSON.stringify(toolSchema, null, 2);
+function formatToolParameters (tool: ToolDefinition): string {
+    const constrained = tool.constrainedSampling;
+    const parameters = constrained && constrained.type === 'json_schema' ?
+        makeStrictJsonSchema(tool.parameters) :
+        tool.parameters;
+    return JSON.stringify(parameters, null, 2);
 }
 
 export function formatToolsDescription (tools: ToolDefinition[]): string {
@@ -13,7 +18,7 @@ export function formatToolsDescription (tools: ToolDefinition[]): string {
 
     return tools
         .map(tool => {
-            const params = formatToolParameters(tool.parameters);
+            const params = formatToolParameters(tool);
             return `- ${tool.name}（${tool.label}）: ${tool.description}\n参数: ${params}`;
         })
         .join('\n');

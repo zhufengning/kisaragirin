@@ -4,9 +4,14 @@ import {ScenarioArtifacts} from '../runner/artifacts';
 import {sleep, waitFor} from '../runner/wait-for';
 
 export interface ReplyToolParams {
-    messages: Array<{ref?: number; text?: string; image_id?: number; not_sticker?: boolean}>;
+    messages: Array<{
+        ref?: number | null;
+        text?: string | null;
+        image_id?: number | null;
+        not_sticker?: boolean | null;
+    }>;
     requires_deep_research: boolean;
-    deep_research_topic?: string;
+    deep_research_topic?: string | null;
 }
 
 export type ModelAction =
