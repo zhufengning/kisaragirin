@@ -41,6 +41,11 @@ type MemoryOperation = ClearOverallMemoryOperation | UpdateOverallMemoryOperatio
 
 type QueueItem = ReplyTask | CompactOperation | MemoryOperation;
 
+interface ActiveResearch {
+    controller: AbortController;
+    promise: Promise<void>;
+}
+
 interface GroupReplyManagerOptions {
     groupId: number;
     bot: Bot;
@@ -76,6 +81,7 @@ export class GroupReplyManager {
     private processingQueue: boolean = false;
     private stopped: boolean = false;
     private queueIdleWaiters: Array<() => void> = [];
+    private activeResearches: Set<ActiveResearch> = new Set();
 
     get lastTriggerId (): number {
         return this._lastTriggerId;
@@ -170,14 +176,32 @@ export class GroupReplyManager {
         });
     }
 
-    /** 停止接收新任务、清理定时器，并等待进行中的回复任务与 Agent 结束 */
+    /** 停止接收新任务、清理定时器，中止所有进行中的回复与后台深度研究并等待收尾 */
     async shutdown (): Promise<void> {
         this.stopped = true;
         this.clearPendingAt();
         this.pendingAtMessage = null;
         this.pendingAtRowId = null;
         this.clearSilenceTimeout();
-        await this.waitForQueueIdle();
+
+        const queued = this.replyQueue.splice(0);
+        for (const item of queued) {
+            if (item.type === 'compact' || item.type === 'clear-overall-memory' ||
+                item.type === 'update-overall-memory') {
+                item.reject(new Error('reply manager is stopped'));
+            }
+        }
+
+        const runningResearches = Array.from(this.activeResearches);
+        for (const research of runningResearches) {
+            research.controller.abort();
+        }
+
+        await Promise.allSettled([
+            this.agent.abort(),
+            this.waitForQueueIdle(),
+            ...runningResearches.map(r => r.promise)
+        ]);
         await this.agent.waitForIdle();
     }
 
@@ -237,8 +261,25 @@ export class GroupReplyManager {
         this.logger.info(
             `[ReplyManager] [${this.groupId}] scheduled task "${task.name}" triggered`);
 
+        const preResearchTopic = task.deepResearchTopic?.trim();
+        if (preResearchTopic) {
+            this.logger.info(
+                `[ReplyManager] [${this.groupId}] scheduled task "${task.name}" ` +
+                `pre-research started in background: ${preResearchTopic}`);
+            this.startBackgroundResearch(preResearchTopic, async () => {
+                await this.enqueueScheduledPromptTask(task.name, prompt);
+            });
+            return;
+        }
+
+        await this.enqueueScheduledPromptTask(task.name, prompt);
+    }
+
+    private async enqueueScheduledPromptTask (taskName: string, prompt: string): Promise<void> {
+        if (this.stopped) return;
         const now = Math.floor(Date.now() / 1000);
         const rowId = await insertSystemMessage(this.db, this.groupId, prompt, now);
+        if (this.stopped) return;
         const segments: StoredSegment[] = [{type: 'system', text: prompt}];
 
         const stored: StoredMessage = {
@@ -259,8 +300,7 @@ export class GroupReplyManager {
             triggerMessageId: 0,
             triggerMessage: stored,
             lastTriggerId: this.lastTriggerId,
-            scheduledTaskName: task.name,
-            preResearchTopic: task.deepResearchTopic
+            scheduledTaskName: taskName
         });
     }
 
@@ -416,7 +456,7 @@ export class GroupReplyManager {
         this.logger.debug(
             `[ReplyManager] [${this.groupId}] processQueue start tasks=${this.replyQueue.length}`);
 
-        while (this.replyQueue.length > 0) {
+        while (this.replyQueue.length > 0 && !this.stopped) {
             const item = this.replyQueue.shift()!;
             if (item.type === 'compact' || item.type === 'clear-overall-memory' ||
                 item.type === 'update-overall-memory') {
@@ -432,8 +472,10 @@ export class GroupReplyManager {
                     }
                 } catch (err) {
                     item.reject(err);
-                    this.logger.error(
-                        `[ReplyManager] memory operation failed for group ${this.groupId}:`, err);
+                    if (!this.stopped) {
+                        this.logger.error(
+                            `[ReplyManager] memory operation failed for group ${this.groupId}:`, err);
+                    }
                 }
                 continue;
             }
@@ -442,11 +484,16 @@ export class GroupReplyManager {
             this.logger.debug(
                 `[ReplyManager] [${this.groupId}] executeTask type=${task.type} msg=${task.triggerMessageId}`);
             try {
+                if (this.stopped) break;
                 await this.agent.compactIfContextNeeded();
+                if (this.stopped) break;
                 await this.executeTask(task);
+                if (this.stopped) break;
                 await this.agent.compactIfContextNeeded();
             } catch (err) {
-                this.logger.error(`[ReplyManager] Task failed for group ${this.groupId}:`, err);
+                if (!this.stopped) {
+                    this.logger.error(`[ReplyManager] Task failed for group ${this.groupId}:`, err);
+                }
             }
         }
 
@@ -458,20 +505,70 @@ export class GroupReplyManager {
         this.logger.debug(`[ReplyManager] [${this.groupId}] processQueue done`);
     }
 
-    /** 回合链：消息轮 →（模型要求时）深度研究轮 →（可继续链式）深度研究轮 … */
+    /**
+     * 在队列外并发执行后台深度研究；完成后若未关机则回调入队新对话任务。
+     * 所有深度研究（回复触发、链式研究、定时任务预研究）共用此机制，不阻塞单群队列。
+     */
+    private startBackgroundResearch (
+        topic: string,
+        onComplete: (success: boolean) => Promise<void> | void
+    ): void {
+        if (this.stopped) return;
+        const controller = new AbortController();
+        const entry: ActiveResearch = {controller, promise: Promise.resolve()};
+
+        entry.promise = (async () => {
+            let success = false;
+            let aborted = false;
+            try {
+                const research = await this.agent.runDeepResearch(topic, controller.signal);
+                success = research.success;
+                aborted = Boolean(research.aborted);
+            } catch (err) {
+                if (this.stopped || controller.signal.aborted) {
+                    aborted = true;
+                } else {
+                    this.logger.error(`[ReplyManager] [${this.groupId}] deep research failed:`, err);
+                }
+            }
+
+            if (this.stopped || controller.signal.aborted || aborted) {
+                return;
+            }
+
+            try {
+                await onComplete(success);
+            } catch (err) {
+                if (!this.stopped) {
+                    this.logger.error(
+                        `[ReplyManager] [${this.groupId}] deep research completion handler failed:`, err);
+                }
+            }
+        })().finally(() => {
+            this.activeResearches.delete(entry);
+        });
+
+        this.activeResearches.add(entry);
+    }
+
+    /** 执行单个回复回合：若模型请求深度研究，则启动后台研究并立即释放队列 */
     private async executeTask (task: ReplyTask): Promise<void> {
+        if (this.stopped) return;
         // 队列中先执行的任务可能已推进水位线，避免本任务重复注入已处理的消息
         task.lastTriggerId = Math.max(task.lastTriggerId, this.lastTriggerId);
 
-        if (task.type === 'scheduled' && task.preResearchTopic) {
-            this.logger.info(
-                `[ReplyManager] [${this.groupId}] scheduled task "${task.scheduledTaskName ?? ''}" ` +
-                `pre-research: ${task.preResearchTopic}`);
+        const botCard = await this.fetchBotCard();
+        if (this.stopped) return;
+
+        const outcome = task.type === 'research' ?
+            await this.agent.runResearchReplyTurn(task, this.lastTriggerId) :
+            await this.agent.runMessageTurn(task);
+
+        if (this.stopped || outcome.aborted) {
+            this.logger.info(`[ReplyManager] [${this.groupId}] task aborted due to shutdown`);
+            return;
         }
 
-        const botCard = await this.fetchBotCard();
-
-        let outcome = await this.agent.runMessageTurn(task);
         // 无新消息：触发消息已被队列中前序任务吸收进其 prompt，静默跳过
         if (outcome.noop) {
             this.logger.info(
@@ -479,42 +576,54 @@ export class GroupReplyManager {
             return;
         }
 
-        let prevTurn: TurnLocation | undefined;
-        let researchRounds = 0;
-        const maxResearchRounds = this.config.input.max_deep_research_rounds;
+        this.advanceWatermark(outcome);
 
-        for (;;) {
-            this.advanceWatermark(outcome);
-
-            if (outcome.failed) {
-                await this.sender.sendFailureFallback(task, outcome, botCard, prevTurn);
-                return;
+        if (outcome.failed) {
+            if (!this.stopped) {
+                await this.sender.sendFailureFallback(task, outcome, botCard, task.prevTurn);
             }
-
-            prevTurn = await this.deliverTurn(task, outcome, botCard, prevTurn) ?? prevTurn;
-
-            if (!outcome.requiresDeepResearch) return;
-
-            if (researchRounds >= maxResearchRounds) {
-                this.logger.warn(
-                    `[ReplyManager] [${this.groupId}] max deep research rounds ` +
-                    `(${maxResearchRounds}) reached, ignoring requires_deep_research`);
-                return;
-            }
-            researchRounds++;
-
-            const topic = this.resolveResearchTopic(outcome);
-            if (!topic) {
-                this.logger.warn(
-                    `[ReplyManager] [${this.groupId}] requires_deep_research without topic ` +
-                    `and reply text, skip research`);
-                return;
-            }
-            this.logger.info(
-                `[ReplyManager] [${this.groupId}] deep research round ` +
-                `${researchRounds}/${maxResearchRounds}: ${topic}`);
-            outcome = await this.agent.runResearchTurn(task, topic, this.lastTriggerId);
+            return;
         }
+
+        const nextPrevTurn = await this.deliverTurn(task, outcome, botCard, task.prevTurn) ?? task.prevTurn;
+
+        if (!outcome.requiresDeepResearch || this.stopped) return;
+
+        const currentRound = task.researchRound ?? 0;
+        const maxResearchRounds = this.config.input.max_deep_research_rounds;
+        if (currentRound >= maxResearchRounds) {
+            this.logger.warn(
+                `[ReplyManager] [${this.groupId}] max deep research rounds ` +
+                `(${maxResearchRounds}) reached, ignoring requires_deep_research`);
+            return;
+        }
+
+        const topic = this.resolveResearchTopic(outcome);
+        if (!topic) {
+            this.logger.warn(
+                `[ReplyManager] [${this.groupId}] requires_deep_research without topic ` +
+                `and reply text, skip research`);
+            return;
+        }
+
+        const nextRound = currentRound + 1;
+        this.logger.info(
+            `[ReplyManager] [${this.groupId}] deep research round ` +
+            `${nextRound}/${maxResearchRounds} started in background: ${topic}`);
+
+        this.startBackgroundResearch(topic, success => {
+            this.enqueueTask({
+                type: 'research',
+                triggerDbId: task.triggerDbId,
+                triggerMessageId: task.triggerMessageId,
+                triggerMessage: task.triggerMessage,
+                lastTriggerId: this.lastTriggerId,
+                scheduledTaskName: task.scheduledTaskName,
+                researchSuccess: success,
+                researchRound: nextRound,
+                prevTurn: nextPrevTurn
+            });
+        });
     }
 
     /**
@@ -534,6 +643,7 @@ export class GroupReplyManager {
         botCard: string | null,
         prevTurn: TurnLocation | undefined
     ): Promise<TurnLocation | undefined> {
+        if (this.stopped) return undefined;
         if (outcome.messages.length === 0) {
             // 模型以空消息数组主动选择不回复
             this.logger.info(

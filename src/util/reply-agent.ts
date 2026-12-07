@@ -56,8 +56,8 @@ import {DeepResearchRunner} from './deep-research';
 import {TURN_START_CUSTOM_TYPE, type TurnStartMarkerData} from './turn-marker';
 
 /**
- * 一个回合（消息轮或深度研究轮）的执行结果。
- * 任务由 reply-manager 编排为回合链：消息轮 →（可选）深度研究轮 →（可继续链式）深度研究轮 …
+ * 一个回合（消息轮或深度研究回复轮）的执行结果。
+ * 深度研究在后台异步执行，完成后作为独立任务重新入队触发回复。
  */
 export interface TurnOutcome {
     /** reply 工具提交的消息（已过滤全空白文本）；空数组 = 模型选择不回复 */
@@ -66,6 +66,8 @@ export interface TurnOutcome {
     deepResearchTopic?: string | null;
     /** 本轮失败（API 错误或 reminder 用尽仍未调用 reply 工具），由调用方决定兜底行为 */
     failed?: boolean;
+    /** 本轮因关机被主动中止，调用方应静默丢弃而不发送回复或兜底 */
+    aborted?: boolean;
     /** 无新消息可处理（仅消息轮可能出现），调用方应静默跳过，不视为失败 */
     noop?: boolean;
     /** 仅深度研究轮：研究本身是否成功（失败时兜底文案不同）；消息轮无此字段 */
@@ -208,6 +210,9 @@ export class ReplyAgent {
     private lastBotReplyId = 0;
     /** 最近一轮 prompt 中最后一条 assistant 消息，由会话的 message_end 事件刷新 */
     private lastAssistantMessage: AssistantMessage | undefined;
+    /** 关机中止信号，用于立即终止进行中的记忆检索、压缩与回复请求 */
+    private abortController = new AbortController();
+    private aborted = false;
 
     private constructor (options: {
         db: Db;
@@ -520,19 +525,29 @@ export class ReplyAgent {
         }
     }
 
+    /** 执行一次深度研究（可并发在队列外运行，不占用 AgentSession） */
+    async runDeepResearch (
+        topic: string,
+        signal?: AbortSignal
+    ): Promise<{result: string; success: boolean; aborted?: boolean}> {
+        return this.researchRunner.runWithSystemMessages(topic, signal);
+    }
+
     /**
-     * 消息轮（每个任务的第一个回合）：读取 task.lastTriggerId 之后的新消息构建 prompt。
-     * scheduled 任务配置 preResearchTopic 时先执行预研究（结果写入系统消息，随新消息一起读入）。
+     * 消息轮：读取 task.lastTriggerId 之后的新消息构建 prompt 并请求模型回复。
      */
     async runMessageTurn (task: ReplyTask): Promise<TurnOutcome> {
-        this.debug.resetTurn();
-
-        if (task.preResearchTopic) {
-            await this.researchRunner.runWithSystemMessages(task.preResearchTopic);
+        if (this.aborted) {
+            return {messages: [], requiresDeepResearch: false, aborted: true};
         }
+        this.debug.resetTurn();
 
         const latestMessages = await this.fetchMessagesSince(task.lastTriggerId ?? 0);
         const userTexts = await buildUserPromptArray(latestMessages, this.descQueue);
+
+        if (this.aborted) {
+            return {messages: [], requiresDeepResearch: false, aborted: true};
+        }
 
         if (userTexts.length === 0) {
             this.logger.info(
@@ -547,7 +562,10 @@ export class ReplyAgent {
 
         this.debug.beginTurn(task.type);
 
-        const memories = await this.memoryContext.build(userTexts.join('\n'));
+        const memories = await this.memoryContext.build(userTexts.join('\n'), this.abortController.signal);
+        if (this.aborted) {
+            return {messages: [], requiresDeepResearch: false, aborted: true};
+        }
         if (memories) {
             userTexts[userTexts.length - 1] += `${prompts.memorySearchSeparator}\n${memories}`;
         }
@@ -571,7 +589,7 @@ export class ReplyAgent {
         });
 
         // 异步添加合并后的消息记忆（不阻塞回复流程）
-        if (!outcome.failed && this.graphiti) {
+        if (!outcome.failed && !outcome.aborted && this.graphiti) {
             const mergedContent = originalUserTexts.join('\n');
             const messageIds = latestMessages.map(m => m.id).filter((id): id is number => id !== undefined);
             addMergedMessagesEpisode(this.graphiti, this.groupId, mergedContent, messageIds);
@@ -581,22 +599,34 @@ export class ReplyAgent {
     }
 
     /**
-     * 深度研究轮：先执行深度研究（开始/结果/结束写入系统消息），
-     * 再读入研究期间到达的新消息，最后用引导语 prompt。
+     * 深度研究回复轮：后台深度研究已完成并写入系统消息，读入 boundary 之后的新消息
+     * （含研究结果与研究期间到达的群消息），再以引导语发起独立一轮对话。
      * 模型可在本轮 reply 中再次设置 requires_deep_research 请求链式研究，
      * 是否继续由调用方（reply-manager）按轮数上限决定。
      */
-    async runResearchTurn (task: ReplyTask, topic: string, boundary: number): Promise<TurnOutcome> {
-        let researchSuccess = false;
-        try {
-            const research = await this.researchRunner.runWithSystemMessages(topic);
-            researchSuccess = research.success;
-        } catch (err) {
-            this.logger.error(`[ReplyAgent] [${this.groupId}] deep research failed:`, err);
+    async runResearchReplyTurn (task: ReplyTask, boundary: number): Promise<TurnOutcome> {
+        if (this.aborted) {
+            return {
+                messages: [],
+                requiresDeepResearch: false,
+                aborted: true,
+                researchSuccess: task.researchSuccess ?? false
+            };
         }
+
+        this.debug.resetTurn();
+        this.debug.beginTurn('research');
 
         const latestMessages = await this.fetchMessagesSince(boundary);
         const userTexts = await buildUserPromptArray(latestMessages, this.descQueue);
+        if (this.aborted) {
+            return {
+                messages: [],
+                requiresDeepResearch: false,
+                aborted: true,
+                researchSuccess: task.researchSuccess ?? false
+            };
+        }
         const processedUpToId = latestMessages[latestMessages.length - 1]?.id;
 
         // 乱序消息的时序提示拼在 user 消息最后（深度研究轮无 graphiti 合并 episode，无需额外隔离）
@@ -614,9 +644,10 @@ export class ReplyAgent {
             appendTexts: userTexts,
             promptText: prompts.deepResearchTurnGuidance,
             processedUpToId,
-            label: 'research turn'
+            label: 'research turn',
+            startsTurn: true
         });
-        outcome.researchSuccess = researchSuccess;
+        outcome.researchSuccess = task.researchSuccess ?? false;
         return outcome;
     }
 
@@ -632,6 +663,9 @@ export class ReplyAgent {
         label: string;
         startsTurn?: boolean;
     }): Promise<TurnOutcome> {
+        if (this.aborted) {
+            return {messages: [], requiresDeepResearch: false, aborted: true};
+        }
         const {appendTexts, promptText, processedUpToId, label} = options;
 
         // 每个回合独立的工具调用轮数配额与 reply 结果
@@ -656,13 +690,25 @@ export class ReplyAgent {
             } as Message);
         }
 
+        if (this.aborted) {
+            return {messages: [], requiresDeepResearch: false, aborted: true};
+        }
+
         let assistant: AssistantMessage | undefined;
         try {
             assistant = await this.promptWithReminders(promptText);
         } catch (err) {
+            if (this.aborted) {
+                return {messages: [], requiresDeepResearch: false, aborted: true};
+            }
             this.logger.error(
                 `[ReplyAgent] [${this.groupId}] ${label} prompt threw: ` +
                 `${err instanceof Error ? err.message : String(err)}`);
+        }
+
+        if (this.aborted) {
+            this.omitFailedAssistant();
+            return {messages: [], requiresDeepResearch: false, aborted: true};
         }
 
         if (!assistant || assistant.stopReason === 'error' || assistant.stopReason === 'aborted') {
@@ -766,8 +812,10 @@ export class ReplyAgent {
         let resumeContext = false;
 
         for (let i = 0; i <= MAX_REMINDERS; i++) {
+            if (this.aborted) return undefined;
             const entry = modelEntries[fallbackIndex];
             await this.syncSessionModel(entry);
+            if (this.aborted) return undefined;
             this.lastReplyToolParams = null;
 
             const resume = resumeContext;
@@ -786,6 +834,8 @@ export class ReplyAgent {
                 assistant = await this.runPrompt(
                     lastWasError ? prompts.replyErrorReminder() : prompts.replyReminder());
             }
+
+            if (this.aborted) return undefined;
 
             if (!assistant) {
                 // 没有 assistant 结果（prompt 抛错或运行未产出消息）按错误处理
@@ -937,9 +987,11 @@ export class ReplyAgent {
     private async generateOverallMemory (conversation: string): Promise<string> {
         const entries = resolveAssignmentModels(this.config, this.config.ai.assignments.agent_harness);
         for (const [index, entry] of entries.entries()) {
+            if (this.aborted) throw new Error('overall memory generation aborted');
             try {
                 return await this.generateOverallMemoryWithModel(entry, conversation);
             } catch (err) {
+                if (this.aborted) throw err;
                 this.logger.error(
                     `[ReplyAgent] [${this.groupId}] overall memory generation failed ` +
                     `(model=${entry.model.id}):`, err);
@@ -964,12 +1016,14 @@ export class ReplyAgent {
         } as Message];
 
         for (;;) {
+            if (this.aborted) throw new Error('overall memory generation aborted');
             const context: Context = {
                 systemPrompt: prompts.groupCompactionSystem,
                 messages
             };
             const response = await this.models.completeSimple(entry.model, context, {
-                apiKey: entry.apiKey
+                apiKey: entry.apiKey,
+                signal: this.abortController.signal
             });
             if (response.stopReason === 'error' || response.stopReason === 'aborted') {
                 throw new Error(response.errorMessage || `Compaction stopped: ${response.stopReason}`);
@@ -1053,6 +1107,13 @@ export class ReplyAgent {
                 `[ReplyAgent] [${this.groupId}] failed to delete replaced session file ${path}: ` +
                 `${err instanceof Error ? err.message : String(err)}`);
         }
+    }
+
+    /** 关机时中止正在进行的回复、记忆检索与压缩请求，并等待会话空闲 */
+    async abort (): Promise<void> {
+        this.aborted = true;
+        this.abortController.abort();
+        await this.session.abort();
     }
 
     async waitForIdle (): Promise<void> {

@@ -273,3 +273,119 @@ test('深度研究失败与最终回复失败使用不同的兜底文案', {time
             {type: 'text', data: {text: '深度研究后回复生成失败'}});
     });
 });
+
+test('深度研究期间释放队列，@可插队回复且允许并发深度研究', {timeout: 180000}, async () => {
+    await runScenario({
+        name: 'tools-research-nonblocking-concurrent',
+        groups: [1001],
+        maxDeepResearchRounds: 2,
+        channels: {
+            research: [
+                {action: {type: 'text', text: '第一份并发研究报告'}, gate: 'research-1'},
+                {action: {type: 'text', text: '第二份并发研究报告'}, gate: 'research-2'}
+            ],
+            primary: [
+                replyRule([{text: '收到问题一，我去查'}], true, '并发主题一'),
+                replyRule([{text: '收到问题二，我也去查'}], true, '并发主题二'),
+                replyRule([{text: '主题二研究好了'}]),
+                replyRule([{text: '主题一研究好了'}])
+            ]
+        }
+    }, async env => {
+        env.oneBot.emitGroupMessage({
+            groupId: 1001,
+            segments: [atSegment(10000), textSegment('问题一')],
+            time: nowSeconds()
+        });
+        await env.openAI.waitForGate('research-1');
+        await env.oneBot.waitForGroupSendCount(1001, 1);
+
+        // 第一个深度研究尚未完成时，发第二个 @，队列应已释放并立即响应、并发启动第二个深度研究
+        env.oneBot.emitGroupMessage({
+            groupId: 1001,
+            segments: [atSegment(10000), textSegment('问题二')],
+            time: nowSeconds()
+        });
+        await env.openAI.waitForGate('research-2');
+        await env.oneBot.waitForGroupSendCount(1001, 2);
+
+        const researchRequests = env.openAI.requests.filter(request => request.model === 'research');
+        assert.equal(researchRequests.length, 2);
+        assert.equal(env.openAI.activeOnChannel('research'), 2, '两个深度研究应并发运行');
+
+        // 先放行第二个研究，验证研究完成后立即重新入队回复
+        env.openAI.releaseGate('research-2');
+        await env.oneBot.waitForGroupSendCount(1001, 3);
+
+        // 再放行第一个研究
+        env.openAI.releaseGate('research-1');
+        await env.oneBot.waitForGroupSendCount(1001, 4);
+
+        const sent = env.oneBot.sentMessagesFor(1001);
+        assert.deepEqual(sent.map(item => item.message[item.message.length - 1]), [
+            {type: 'text', data: {text: '收到问题一，我去查'}},
+            {type: 'text', data: {text: '收到问题二，我也去查'}},
+            {type: 'text', data: {text: '主题二研究好了'}},
+            {type: 'text', data: {text: '主题一研究好了'}}
+        ]);
+        // 研究回复默认引用各自发起研究的那一轮回复
+        assert.deepEqual(sent[2].message[0], {type: 'reply', data: {id: sent[1].messageId}});
+        assert.deepEqual(sent[3].message[0], {type: 'reply', data: {id: sent[0].messageId}});
+    });
+});
+
+test('shutdown 时立即中止进行中的回复与后台深度研究', {timeout: 150000}, async () => {
+    await runScenario({
+        name: 'shutdown-abort-reply',
+        groups: [1001],
+        channels: {
+            primary: [
+                {action: {type: 'hang'}, gate: 'hang-reply'}
+            ]
+        }
+    }, async env => {
+        env.oneBot.emitGroupMessage({
+            groupId: 1001,
+            segments: [atSegment(10000), textSegment('会被shutdown中止的回复')],
+            time: nowSeconds()
+        });
+        await env.openAI.waitForGate('hang-reply');
+
+        const stopStartedAt = Date.now();
+        await env.stopApp();
+        env.openAI.releaseGate('hang-reply');
+        assert.ok(Date.now() - stopStartedAt < 10000, 'shutdown 应立即中止进行中的回复而非一直阻塞');
+        assert.equal(env.oneBot.sentMessagesFor(1001).length, 0, '中止的回复不应发送消息或兜底');
+    });
+
+    await runScenario({
+        name: 'shutdown-abort-research',
+        groups: [1001],
+        channels: {
+            research: [
+                {action: {type: 'hang'}, gate: 'hang-research'}
+            ],
+            primary: [
+                replyRule([{text: '开始研究'}], true, '会被中止的主题'),
+                replyRule([{text: '不应发送的研究结果'}])
+            ]
+        }
+    }, async env => {
+        env.oneBot.emitGroupMessage({
+            groupId: 1001,
+            segments: [atSegment(10000), textSegment('触发会被中止的深度研究')],
+            time: nowSeconds()
+        });
+        await env.openAI.waitForGate('hang-research');
+        await env.oneBot.waitForGroupSendCount(1001, 1);
+
+        const stopStartedAt = Date.now();
+        await env.stopApp();
+        env.openAI.releaseGate('hang-research');
+        assert.ok(Date.now() - stopStartedAt < 10000, 'shutdown 应立即中止后台深度研究');
+        assert.equal(env.oneBot.sentMessagesFor(1001).length, 1, '中止后不应发送研究回复或兜底');
+        const endMessages = env.db.systemMessages(1001)
+            .filter(row => (row.segments[0].text ?? '').includes('深度研究结束'));
+        assert.equal(endMessages.length, 0, 'shutdown 中止的研究不应写入错误结束系统消息');
+    });
+});

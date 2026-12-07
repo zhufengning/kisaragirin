@@ -64,7 +64,14 @@ export class DeepResearchRunner {
         this.models = options.models;
     }
 
-    async runWithSystemMessages (topic: string): Promise<{result: string; success: boolean}> {
+    async runWithSystemMessages (
+        topic: string,
+        signal?: AbortSignal
+    ): Promise<{result: string; success: boolean; aborted?: boolean}> {
+        if (signal?.aborted) {
+            return {result: '', success: false, aborted: true};
+        }
+
         const researchTopic = topic.trim();
         const startTime = Math.floor(Date.now() / 1000);
         const startText = `开始深度研究：${formatTopicForMessage(researchTopic)}`;
@@ -75,9 +82,14 @@ export class DeepResearchRunner {
 
         let researchResult: string | undefined;
         let researchError: string | undefined;
+        let aborted = false;
 
         try {
-            researchResult = await this.invokeResearch(researchTopic);
+            researchResult = await this.invokeResearch(researchTopic, signal);
+            if (signal?.aborted) {
+                aborted = true;
+                return {result: '', success: false, aborted: true};
+            }
             this.logger.debug(`[ReplyAgent] [${this.groupId}] deep research done length=${researchResult.length}`);
             if (researchResult) {
                 await this.insertResultMessage(researchTopic, researchResult);
@@ -87,26 +99,33 @@ export class DeepResearchRunner {
                 researchResult = '（深度研究未能获取结果，请根据你已有的知识直接回复。）';
             }
         } catch (err) {
+            if (signal?.aborted) {
+                aborted = true;
+                this.logger.info(`[ReplyAgent] [${this.groupId}] deep research aborted: ${researchTopic}`);
+                return {result: '', success: false, aborted: true};
+            }
             this.logger.error(`[ReplyAgent] [${this.groupId}] deep research failed:`, err);
             researchError = err instanceof Error ? err.message : String(err);
             researchResult = '（深度研究失败，请根据你已有的知识直接回复。）';
         } finally {
-            await this.insertEndMessage(researchTopic, researchError, researchResult);
+            if (!aborted && !signal?.aborted) {
+                await this.insertEndMessage(researchTopic, researchError, researchResult);
+            }
         }
 
         return {result: researchResult, success: researchError === undefined};
     }
 
-    private async invokeResearch (topic: string): Promise<string> {
+    private async invokeResearch (topic: string, signal?: AbortSignal): Promise<string> {
         const assignment = this.config.ai.assignments.deep_research;
         if (typeof assignment === 'string') {
-            return this.invokeModel(assignment, topic);
+            return this.invokeModel(assignment, topic, signal);
         }
-        return this.invokePiRpc(assignment, topic);
+        return this.invokePiRpc(assignment, topic, signal);
     }
 
     /** 字符串 assignment：使用 ai.models 中的模型，通过 LLM 兼容接口发起单次研究 */
-    private async invokeModel (modelKey: string, topic: string): Promise<string> {
+    private async invokeModel (modelKey: string, topic: string, signal?: AbortSignal): Promise<string> {
         const modelEntry = resolveModelEntry(this.config, modelKey);
         this.logger.debug(
             `[ReplyAgent] [${this.groupId}] model deep research start model=${modelEntry.model.name} topic=${topic}`);
@@ -120,11 +139,17 @@ export class DeepResearchRunner {
         };
         const dumpPrefix = this.debug.dumpDeepResearchModelPrompt(context);
 
+        const controller = new AbortController();
+        const onAbort = (): void => controller.abort();
+        if (signal?.aborted) {
+            controller.abort();
+        } else {
+            signal?.addEventListener('abort', onAbort, {once: true});
+        }
+        const timeoutId = setTimeout(() => controller.abort(), MODEL_DEEP_RESEARCH_TIMEOUT_MS);
+
         let response: AssistantMessage | undefined;
         try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), MODEL_DEEP_RESEARCH_TIMEOUT_MS);
-
             response = await this.models.completeSimple(modelEntry.model, context, {
                 apiKey: modelEntry.apiKey,
                 signal: controller.signal,
@@ -134,7 +159,6 @@ export class DeepResearchRunner {
                 }
             });
 
-            clearTimeout(timeoutId);
             this.debug.dumpDeepResearchModelConversation(context, response);
 
             if (response.stopReason === 'error' || response.stopReason === 'aborted') {
@@ -151,11 +175,14 @@ export class DeepResearchRunner {
                 this.debug.dumpDeepResearchModelConversation(context, undefined, err);
             }
             throw err;
+        } finally {
+            clearTimeout(timeoutId);
+            signal?.removeEventListener('abort', onAbort);
         }
     }
 
     /** 对象 assignment：pi CLI rpc 模式子进程，使用 pi 自己的模型与工具 */
-    private async invokePiRpc (rpcConfig: PiRpcConfig, topic: string): Promise<string> {
+    private async invokePiRpc (rpcConfig: PiRpcConfig, topic: string, signal?: AbortSignal): Promise<string> {
         const message = `${prompts.deepResearchSystem}\n请深度研究以下主题：\n${topic}`;
 
         this.debug.dumpDeepResearchRpcPrompt(rpcConfig, message);
@@ -169,7 +196,8 @@ export class DeepResearchRunner {
             env: rpcConfig.env,
             cwd: rpcConfig.cwd,
             message,
-            timeoutMs: rpcConfig.timeout_ms
+            timeoutMs: rpcConfig.timeout_ms,
+            signal
         });
 
         this.debug.dumpDeepResearchRpcResult(text);

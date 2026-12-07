@@ -110,7 +110,12 @@ export class PiRpcClient {
     }
 
     /** 提交一条 prompt，等待 agent 结束并返回最后一条 assistant 消息的文本 */
-    async promptAndGetText (message: string, timeoutMs: number = PI_RPC_DEFAULT_TIMEOUT_MS): Promise<string> {
+    async promptAndGetText (
+        message: string,
+        timeoutMs: number = PI_RPC_DEFAULT_TIMEOUT_MS,
+        signal?: AbortSignal
+    ): Promise<string> {
+        if (signal?.aborted) throw new Error('pi rpc run aborted');
         if (this.failure) throw this.failure;
         if (this.runSettledWaiter) throw new Error('pi rpc run already in progress');
 
@@ -118,6 +123,12 @@ export class PiRpcClient {
         const settled = new Promise<boolean>(resolve => {
             this.runSettledWaiter = resolve;
         });
+
+        const onAbort = (): void => {
+            this.fail(new Error('pi rpc run aborted'));
+            void this.stop();
+        };
+        signal?.addEventListener('abort', onAbort, {once: true});
 
         const timeout = setTimeout(() => {
             this.fail(new Error(`pi rpc prompt timed out after ${timeoutMs}ms${this.stderrSuffix()}`));
@@ -143,6 +154,7 @@ export class PiRpcClient {
             return text;
         } finally {
             clearTimeout(timeout);
+            signal?.removeEventListener('abort', onAbort);
             this.runSettledWaiter = null;
         }
     }
@@ -349,12 +361,15 @@ export class PiRpcClient {
 
 /** 启动 pi rpc 子进程，提交一条 prompt，返回最终 assistant 文本 */
 export async function runPiRpcPrompt (
-    options: PiRpcClientOptions & {message: string; timeoutMs?: number}
+    options: PiRpcClientOptions & {message: string; timeoutMs?: number; signal?: AbortSignal}
 ): Promise<string> {
+    if (options.signal?.aborted) {
+        throw new Error('pi rpc run aborted');
+    }
     const client = new PiRpcClient(options);
     try {
         await client.start();
-        return await client.promptAndGetText(options.message, options.timeoutMs);
+        return await client.promptAndGetText(options.message, options.timeoutMs, options.signal);
     } finally {
         await client.stop();
     }

@@ -4,7 +4,7 @@ import {schema, type Db} from '~/db';
 import type {StoredMessage, StoredSegment} from '~/message-format';
 import type {DescQueue} from './desc-queue';
 import type {ReplyMessageItem} from './reply-tool';
-import type {ReplyTask} from './reply-task';
+import type {ReplyTask, TurnLocation} from './reply-task';
 import type {ReplyAgent, TurnOutcome} from './reply-agent';
 import type {GraphitiClient} from './graphiti-client';
 import {addMessageEpisode} from './graphiti-episode';
@@ -14,12 +14,7 @@ import {eq} from 'drizzle-orm';
 import {readFile} from 'node:fs/promises';
 import {findImagePath} from './image-store';
 
-/** 上一轮实际发送的信息，供下一轮回复引用与兜底定位 */
-export interface TurnLocation {
-    messageId?: number;
-    time?: number;
-    messages: ReplyMessageItem[];
-}
+export type {TurnLocation};
 
 export interface SentTurnItem {
     rowId: number | null;

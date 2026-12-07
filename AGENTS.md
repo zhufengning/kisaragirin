@@ -167,9 +167,9 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 
 - **Bot 主进程** 持有唯一的 `better-sqlite3` 连接和 `DescQueue` 实例
 - `src/app.ts` 的 `createApplication(options)` 是唯一组合入口：接收 `AppConfig` 与 `ModelRuntime`，不读取生产配置；`src/index.ts` 只负责导入生产配置、启动并安装信号处理
-- `ready()` 在登录信息处理、白名单群 `ReplyManager` 预初始化与定时任务启动完成后返回；`stop()` 依次停止定时任务、等待回复会话与 Agent 结束（让进行中的回复先完成再关闭连接）、释放 OneBot 连接、停止 Web 面板与描述队列、关闭 session、关闭 Graphiti，最后关闭 SQLite 并清理 `globalThis` 上的应用引用
+- `ready()` 在登录信息处理、白名单群 `ReplyManager` 预初始化与定时任务启动完成后返回；`stop()` 依次停止定时任务、中止所有进行中的回复与后台深度研究并等待回复管理器收尾、释放 OneBot 连接、停止 Web 面板与描述队列、关闭 session、关闭 Graphiti，最后关闭 SQLite 并清理 `globalThis` 上的应用引用
 - `DescQueue` 通过构造函数接收 `AppConfig`；使用 `Agent` 并显式传入 `streamFn`（`models.streamSimple`）；`describeTimeoutMs` / `abortSettleGraceMs` 可覆盖默认超时；`stop()` 会中止进行中的模型请求、等待 worker 退出并通知剩余等待者，`waitForIdle()` 等待队列全部处理完毕；`resolve()` 返回图片 id 与描述，`ask()` 向队头插入追问任务并返回 vision 模型的回答
-- `GroupReplyManager.shutdown()` 清理合并窗口与沉默定时器、拒绝新任务，并等待队列与 Agent 空闲
+- `GroupReplyManager.shutdown()` 清理合并窗口与沉默定时器、拒绝新任务、丢弃排队任务并 reject 排队中的记忆操作、中止所有并发后台深度研究与正在进行的回复/压缩/记忆检索，并等待它们与 Agent 收尾
 - 启动时通过 `globalThis.__db__` / `globalThis.__queue__` / `globalThis.__config__` 暴露给 Astro
 - `replyManagers`（`Map<number, GroupReplyManager>`）通过 `globalThis.__replyManagers__` 暴露给 Astro，使 webui 能按群号获取 `ReplyAgent`
 - `GroupReplyManager` 通过 `GroupReplyManager.create(...)` 异步初始化，内部调用 `ReplyAgent.create(...)` 获取按群复用的 `AgentSession`；`ReplyAgent.create` 用 `get_group_member_info`（`user_id` 为 bot 自己的 `self_id`）查询 bot 在本群的平台角色，为 `admin` / `owner` 时注册 `set_group_ban` / `delete_msg`，查询失败按无管理员权限处理
@@ -182,7 +182,7 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 
 ### Prompt 构建封装
 
-- `ReplyAgent.runMessageTurn(task)`（每个任务的第一个回合）触发回复时，以 `task.lastTriggerId` 为界从数据库读取该群所有新消息（排除 bot 普通聊天消息——它们已通过 `appendBotMessage` 注入会话；`system`/`compact` 消息保留），通过 `reply-prompt.ts` 的 `buildUserPromptArray` 打包为单条 user message 发送给 `AgentSession`；后续深度研究轮由 `ReplyAgent.runResearchTurn(task, topic, boundary)` 执行（先由 `deep-research.ts` 研究并写系统消息，再读入期间新消息，以 `prompts.deepResearchTurnGuidance` 引导语 prompt），两个回合共用 `promptAndCollect`（`sessionManager.appendMessage` + `session.prompt` + reminder + 结果解析）
+- `ReplyAgent.runMessageTurn(task)` 触发回复时，以 `task.lastTriggerId` 为界从数据库读取该群所有新消息（排除 bot 普通聊天消息——它们已通过 `appendBotMessage` 注入会话；`system`/`compact` 消息保留），通过 `reply-prompt.ts` 的 `buildUserPromptArray` 打包为单条 user message 发送给 `AgentSession`；深度研究本身在队列外由 `ReplyAgent.runDeepResearch(topic, signal)` 并发执行并写入系统消息，完成后作为独立任务入队，由 `ReplyAgent.runResearchReplyTurn(task, boundary)` 读入期间新消息并以 `prompts.deepResearchTurnGuidance` 引导语 prompt，两个回合共用 `promptAndCollect`（`sessionManager.appendMessage` + `session.prompt` + reminder + 结果解析）
 - `ReplyAgent.buildPreviewPrompt(task)` 复用同一逻辑，从 `task.lastTriggerId` 读取消息并构造 user message 预览，不修改会话状态
 - `ReplyAgent.triggerCompact()` 整理并保存群总体记忆，随后创建新会话；`GroupReplyManager.triggerCompact()` 将定时与手动操作纳入单群队列
 - **bot 和 webui 共用同一入口**，避免两边逻辑偏差
@@ -201,7 +201,7 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 - **会话运行策略**：`SettingsManager.inMemory()` 关闭自动 retry 与 SDK 自动 compact（`retry.enabled: false`、`compaction.enabled: false`）、缓存预热为 `cacheWarming: 'off'`；模型回退与 reminder 次数仍由 `promptWithReminders()` 控制，总体记忆压缩由 `ReplyAgent` 自行执行
 - **system prompt 与工具**：通过内联 extension 的 `before_agent_start` 返回 `buildSystemPrompt()` 生成的文本（`DefaultResourceLoader` 不加载项目 extensions/skills/prompt templates/themes/上下文文件）；`createAgentSession()` 使用 `noTools: 'builtin'` 仅保留自定义工具，`reply`、`search_fact`、`search_entity`、`ask_image`、表情包工具与群管理工具以 `ToolDefinition` 传入 `customTools`；`session.prompt()` 使用 `expandPromptTemplates: false`。`reply` 与 `set_group_ban` 配置 `constrainedSampling: {type: 'json_schema', strict: 'prefer'}`；模型启用 `compat.supportsStrictMode` 时，pi 把可选字段转换为 required + nullable 并在请求中发送 `strict: true`，未启用时使用普通 schema；系统提示中的工具 schema 由 `makeStrictJsonSchema` 渲染为 required + nullable 形态，端点不支持 strict 时实际请求使用普通 schema，业务校验仍拒绝 0 与空字符串
 - **assistant 结果采集**：`AgentSession.prompt()` 返回 `Promise<void>`，本轮最后一条 assistant 消息由 `message_end` 事件记录，`promptWithReminders()` 据此判断 `stopReason`、`errorMessage` 与 `usage`
-- **消息轮标记**：`promptAndCollect()` 在 `startsTurn` 时先向会话写入 `turn-marker.ts` 定义的 `turn_start` custom entry，再追加本轮 user message。该 entry 不进入模型上下文，harness 页以它作为真实触发轮次的边界；reminder、深度研究轮与导入的历史消息不会产生该标记
+- **消息轮标记**：`promptAndCollect()` 在 `startsTurn` 时先向会话写入 `turn-marker.ts` 定义的 `turn_start` custom entry，再追加本轮 user message。该 entry 不进入模型上下文，harness 页以它作为真实触发轮次的边界；消息轮与独立入队的深度研究回复轮都会写入该标记，reminder 与导入的历史消息不会产生该标记
 - **Graphiti 工具** (`graphiti-tool.ts`) 注册两个 `ToolDefinition`：`search_fact`（自然语言查询，调用 `search`，返回事实列表）与 `search_entity`（实体名称或关键词，调用 `search_nodes`，返回实体名称与摘要）；agent 不主动添加记忆；episode 由 `graphiti-episode.ts` 的 `addMessageEpisode` 和 `addMergedMessagesEpisode` 自动创建：触发回复时（合并消息，内容与模型看到的 user message 一致）、bot 回复发送后、深度研究结果产生时
 - **图片追问工具** (`image-tool.ts`) 注册为 `ToolDefinition`，仅包含 `ask_image`（参数为图片 id 与问题）；工具按 id 查出 `images.sha256` 后调用 `DescQueue.ask()`，回答只作为工具结果返回，不改写已保存的描述；追问使用 `prompts.visionQuestionSystem` / `visionQuestionUser` / `visionQuestionAnimated`，与图片描述的 prompt 分开；消息文本中的图片以 `[image#ID: 描述]` 渲染，`ID` 为 `images` 表自增 id
 - **记忆语言**：graphiti 服务端（`graphiti/server.py`）覆写 graphiti-core 官方语言扩展点 `get_extraction_language_instruction`（docstring 声明可 override；库默认文案 "Otherwise, output English." 是英文记忆的根因），统一注入简体中文指令，经 `generate_response` 覆盖全部生成型调用（事实/摘要/去重）；专有名词/昵称/引用原文保留不翻译
@@ -213,7 +213,7 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 - **表情包收藏工具** (`sticker-tool.ts`) 注册 `add_sticker`（图片 id、分类、备注）与 `remove_sticker`（图片 id）两个 `ToolDefinition`；收藏全局保存在 `kv_store` 的 `stickers`（JSON 数组，按收藏顺序），所有群共享，数量上限由 `input.sticker_max_count` 控制（默认 50），重复收藏同一图片时更新分类与备注；首次读取时合并旧版按群收藏并删除旧键。每次压缩更换会话时读取最新列表写入会话头部；压缩时头部消息不计入聊天内容，表情包列表不进入总体记忆摘要
 - **群管理工具** (`group-admin-tool.ts`) 注册 `set_group_ban`（目标成员用 `user_id`（消息中发送者括号内的数字）或 `user_name`（群名片/昵称）指定，二者只能提供一个，另一个传 null；`user_id` 为 0 或 `user_name` 为空字符串时返回失败提示；禁言秒数 `duration` 为 0 解除禁言；先从消息库的历史群名片/昵称解析目标（qbob 等实现的成员列表可能滞后），未命中时再查 `get_group_member_list`，名称不唯一时返回候选列表，避免使用记忆中的真实QQ号）与 `delete_msg`（数据库消息 id；按该 id 查本群消息行，用其 OneBot `message_id` 调用撤回）；`set_group_ban` 同样配置 strict 约束采样；`ReplyAgent.create` 用 `bot.getGroupMemberInfo(groupId, selfId, true)` 查询 bot 自己的平台角色，`admin` / `owner` 时注册这两个工具，`member` 或查询失败时不注册；角色只在创建该群 `ReplyAgent` 时查询，会话期间角色变化不改变工具集合，具体操作能否执行由平台判定
 - 消息轮与深度研究轮共用回合链与工具调用轮数配额，`add_sticker` / `remove_sticker` / `set_group_ban` / `delete_msg` 等非 `reply` 工具都计入 `input.max_tool_call_rounds`
-- **回合链编排**：`GroupReplyManager.executeTask` 按 `消息轮（runMessageTurn）→ 深度研究轮（runResearchTurn，可链式）` 组织任务执行；回合的 reply 工具结果中 `requires_deep_research=true` 时进入研究轮，研究轮中可再次请求研究，直到达到 `input.max_deep_research_rounds`（默认 3）后忽略；每回合有独立的工具调用轮数配额
+- **后台深度研究与链式回合**：`GroupReplyManager.executeTask` 每次只执行单个回合（消息轮或深度研究回复轮）；若回合的 reply 工具结果中 `requires_deep_research=true` 且未达 `input.max_deep_research_rounds`（默认 3），则在队列外启动后台深度研究（允许同群并发）并立即释放单群队列，以便新的 `@`、闲时触发、定时任务与记忆操作正常进入；后台研究完成后再向队列入队 `type='research'` 的独立回复任务（携带 `researchRound`、`researchSuccess` 与 `prevTurn`），由 `runResearchReplyTurn` 读入研究结果与期间新消息并回复（可继续链式发起下一轮后台研究）；每回合有独立的工具调用轮数配额
 - **工具调用轮数限制**：通过 `input.max_tool_call_rounds`（默认 5）限制每轮 prompt 的非 `reply` 工具调用轮数。超过上限后由内联 extension 的 `tool_call` 处理器返回 `{block: true}` 阻止后续工具执行，并发送 reminder 提示词引导模型回复
 - 如果 Agent loop 结束时未调用回复工具，自动发送 reminder 提示词重新引导（最多 2 次）；API 错误（`stopReason='error'/'aborted'`）同样进入 reminder 重试，且使用专用的错误 reminder 提示词（`prompts.replyErrorReminder`）
 - **API 错误处理**：当模型返回 `stopReason='error'` 时，不会把错误内容当作正常回复；所有尝试（初始 prompt + 最多 2 次 reminder）均失败后进入失败回退。失败尝试的 assistant 消息写入会话文件后由 `context_edit` 排除出模型上下文（Web 日志仍可见）；回退重试按现有上下文续跑（`session.agent.continue()`），本轮的 user 文本只出现一次
@@ -227,8 +227,8 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 
 - `input.scheduled_tasks` 按群号配置任务数组，群号必须同时存在于 `group_whitelist`
 - 每个任务使用 Croner 注册 crontab-like 表达式，支持 5/6/7 字段、nickname、timezone，并启用 `protect` 防止同一任务重入
-- 任务触发时由 `GroupReplyManager.triggerScheduledReply` 插入一条 `special_type='system'` 的系统消息，内容为任务自定义 `prompt`，再以 `type='scheduled'` 入单群 FIFO 队列
-- 若任务配置 `deep_research_topic`，队列执行时会通过 `ReplyTask.preResearchTopic` 传递给 `ReplyAgent.runMessageTurn`，将预研究开始/结束写入系统消息；随后继续走普通消息轮回复和可能的后续深度研究轮流程
+- 任务触发时，若未配置 `deep_research_topic`，`GroupReplyManager.triggerScheduledReply` 插入一条 `special_type='system'` 的系统消息（内容为任务自定义 `prompt`），再以 `type='scheduled'` 入单群 FIFO 队列
+- 若任务配置 `deep_research_topic`，与回复触发的深度研究采用相同机制：先在队列外后台并发执行预研究（不阻塞群队列），预研究完成后再写入定时任务提示词系统消息并入队执行消息轮回复；若关机中止则取消预研究且不再入队
 - 定时任务不会自动添加 reply segment，失败回退行为与闲时触发一致，静默失败
 
 ### 总体记忆压缩机制

@@ -39,18 +39,20 @@ export class MemoryContextBuilder {
     }
 
     /** 记忆自动检索总入口；返回空字符串表示没有可注入的内容 */
-    async build (messagesText: string): Promise<string> {
+    async build (messagesText: string, signal?: AbortSignal): Promise<string> {
+        if (signal?.aborted) return '';
         const existingMemories = this.extractExistingFacts();
-        const queryParams = await this.generateQuery(messagesText, existingMemories);
-        if (!queryParams) return '';
+        const queryParams = await this.generateQuery(messagesText, existingMemories, signal);
+        if (!queryParams || signal?.aborted) return '';
         return this.search(queryParams);
     }
 
     private async generateQuery (
         messagesText: string,
-        existingMemories: string[]
+        existingMemories: string[],
+        signal?: AbortSignal
     ): Promise<MemoryQueryParams | null> {
-        if (!this.config.ai.assignments.memory_keyword) return null;
+        if (!this.config.ai.assignments.memory_keyword || signal?.aborted) return null;
 
         const modelEntries = resolveAssignmentModels(this.config, this.config.ai.assignments.memory_keyword);
         const enableEntitySearch = this.config.ai.memoryKeyword?.enable_entity_search ?? false;
@@ -60,8 +62,9 @@ export class MemoryContextBuilder {
 
         // 按回退链依次尝试：API 错误时切换下一个模型
         for (const [index, modelEntry] of modelEntries.entries()) {
+            if (signal?.aborted) return null;
             try {
-                const text = await this.callKeywordModel(modelEntry, prompt);
+                const text = await this.callKeywordModel(modelEntry, prompt, signal);
                 if (!text) {
                     this.logger.debug(`[ReplyAgent] [${this.groupId}] memory query: empty response`);
                     return null;
@@ -75,6 +78,7 @@ export class MemoryContextBuilder {
                     `${parsed.queries.length} queries, ${parsed.entities.length} entities`);
                 return parsed;
             } catch (err) {
+                if (signal?.aborted) return null;
                 this.logger.error(
                     `[ReplyAgent] [${this.groupId}] memory query generation error ` +
                     `(model=${modelEntry.model.id}): ` +
@@ -108,7 +112,8 @@ export class MemoryContextBuilder {
     /** 按 model.api 声明的协议发起请求：openai-responses 走 /responses，其余走 OpenAI 兼容的 chat completions */
     private async callKeywordModel (
         modelEntry: ModelEntry,
-        prompt: string
+        prompt: string,
+        signal?: AbortSignal
     ): Promise<string | null> {
         const client = new OpenAI({
             apiKey: modelEntry.apiKey,
@@ -135,7 +140,7 @@ export class MemoryContextBuilder {
             if (wantJson) {
                 body.text = {format: {type: 'json_object'}};
             }
-            const response = await client.responses.create(body);
+            const response = await client.responses.create(body, signal ? {signal} : undefined);
             this.debug.dumpMemoryQueryResponse(response);
             return response.output_text?.trim() ?? null;
         }
@@ -151,7 +156,7 @@ export class MemoryContextBuilder {
         if (wantJson) {
             body.response_format = {type: 'json_object'};
         }
-        const response = await client.chat.completions.create(body);
+        const response = await client.chat.completions.create(body, signal ? {signal} : undefined);
         this.debug.dumpMemoryQueryResponse(response);
         return response.choices[0]?.message?.content?.trim() ?? null;
     }

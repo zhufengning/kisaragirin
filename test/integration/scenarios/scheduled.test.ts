@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {runScenario} from '../runner/scenario-runner';
-import {lastUserText} from '../runner/messages';
+import {atSegment, lastUserText, nowSeconds, textSegment} from '../runner/messages';
 import {sleep, waitFor} from '../runner/wait-for';
 import type {ModelResponseRule} from '../fakes/openai-completions-server';
 
@@ -191,12 +191,13 @@ test('高频定时触发与慢回复并存时保持顺序与单群串行', {time
         assert.equal(env.openAI.requestCount(), 1);
 
         env.openAI.releaseGate('slow-reply');
+        await env.oneBot.waitForGroupSendCount(1001, 2);
         await env.stopApp();
 
         const systemCount = env.db.systemMessages(1001).length;
         const sends = env.oneBot.sentMessagesFor(1001);
         assert.ok(systemCount >= 3);
-        assert.ok(sends.length >= 2, '已入队的定时任务应全部得到回复');
+        assert.ok(sends.length >= 2, '已入队的定时任务应按顺序回复');
         assert.ok(sends.length <= systemCount, '不应产生多于定时任务的回复');
 
         const systemIds = env.db.systemMessages(1001).map(row => row.id);
@@ -216,5 +217,55 @@ test('高频定时触发与慢回复并存时保持顺序与单群串行', {time
         for (const request of channelRequests) {
             assert.ok(request.channelActiveAtStart <= 1, '单群回复应由 FIFO 串行执行');
         }
+    });
+});
+
+test('定时任务预研究在后台进行时不阻塞@触发回复', {timeout: 150000}, async () => {
+    await runScenario({
+        name: 'scheduled-pre-research-nonblocking',
+        groups: [1001],
+        scheduledTasks: {
+            1001: [{
+                name: '慢预研究任务',
+                cron: '*/10 * * * * *',
+                prompt: '请汇报预研究结果',
+                deep_research_topic: '定时预研究主题'
+            }]
+        },
+        channels: {
+            research: [
+                {action: {type: 'text', text: '预研究报告内容'}, gate: 'scheduled-pre-research'},
+                {action: {type: 'text', text: '预研究报告内容'}}
+            ],
+            primary: [
+                replyRule('插队@的回复'),
+                replyRule('预研究完成后的定时回复'),
+                replyRule('额外回复')
+            ]
+        }
+    }, async env => {
+        await env.openAI.waitForGate('scheduled-pre-research', 15000);
+
+        env.oneBot.emitGroupMessage({
+            groupId: 1001,
+            segments: [atSegment(10000), textSegment('预研究期间插队@')],
+            time: nowSeconds()
+        });
+
+        await env.oneBot.waitForGroupSendCount(1001, 1);
+        const firstSent = env.oneBot.sentMessagesFor(1001)[0];
+        assert.deepEqual(firstSent.message[firstSent.message.length - 1], {
+            type: 'text',
+            data: {text: '插队@的回复'}
+        });
+
+        env.openAI.releaseGate('scheduled-pre-research');
+        await env.oneBot.waitForGroupSendCount(1001, 2);
+        await env.stopApp();
+
+        const sent = env.oneBot.sentMessagesFor(1001);
+        assert.deepEqual(sent[1].message, [
+            {type: 'text', data: {text: '预研究完成后的定时回复'}}
+        ]);
     });
 });
