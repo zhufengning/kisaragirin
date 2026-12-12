@@ -20,9 +20,16 @@
     font-size: 14px;
     font-family: inherit;
 }
-.search-input.user-input {
-    flex: 0 0 150px;
-    min-width: 120px;
+.search-input.group-select {
+    flex: 0 0 auto;
+    min-width: 150px;
+}
+.search-input.type-select {
+    flex: 0 0 auto;
+    min-width: 90px;
+}
+.entity-summary {
+    white-space: pre-wrap;
 }
 .search-input:focus {
     outline: none;

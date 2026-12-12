@@ -32,7 +32,7 @@
         "start": "tsx ./src/index.ts",
         "build": "rimraf ./dist/ && tsc -p tsconfig.dist.json",
         "web:build": "cd web && astro build",
-        "web:check": "cd web && astro check && tsc --noEmit",
+        "web:check": "cd web && astro sync && ./node_modules/.bin/tsc --noEmit --runExternalCode",
         "web:lint": "cd web && eslint src",
         "db:generate": "drizzle-kit generate",
         "db:migrate": "drizzle-kit migrate",
@@ -60,7 +60,6 @@
         "typescript-eslint": "^8.72.1"
     },
     "dependencies": {
-        "@astrojs/check": "^0.9.12",
         "@astrojs/node": "^11.1.9",
         "@earendil-works/pi-agent-core": "1.5.0",
         "@earendil-works/pi-ai": "1.5.0",

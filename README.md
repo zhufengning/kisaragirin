@@ -59,7 +59,7 @@ pnpm web:build && pnpm start
 | `/group/{id}/harness` | 会话日志：按轮次折叠、模型与 token 用量、错误高亮、条目原文查看 |
 | `/images` | 图片描述搜索、编辑与删除 |
 | `/stickers` | 表情包收藏的新增、分类备注与删除 |
-| `/memories` | Graphiti 记忆搜索、删除与实体关系图 |
+| `/memories` | Graphiti 事实与实体搜索、删除与实体关系图 |
 
 ## 开发
 

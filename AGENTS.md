@@ -27,7 +27,7 @@ pnpm
 ## 工具链
 
 - ESLint 10 使用 flat 配置（根目录 `eslint.config.mjs`），格式规则在 `@stylistic/eslint-plugin`，`lint` 与 `web:lint` 不再使用 `--ext`
-- TypeScript 双安装：`tsc` 为 TypeScript 7（`@typescript/native` 别名），`typescript` 依赖经别名指向 `@typescript/typescript6`，供 typescript-eslint 与 `@astrojs/check` 使用
+- TypeScript 双安装：`tsc` 为 TypeScript 7（`@typescript/native` 别名），`typescript` 依赖经别名指向 `@typescript/typescript6`，供 typescript-eslint 使用；`web/` 单独安装 TypeScript 7.1 RC 与 `@astrojs/ts-content-mapper`，`web:check` 为 `astro sync` + `tsc --noEmit --runExternalCode`（`web/tsconfig.json` 的 `contentMappers` 负责 `.astro`），不再使用 `astro check`
 - Astro 7 的 `compressHTML` 显式设为 `true`，保持 Astro 6 的 HTML 空白处理行为
 - 工具参数 schema 使用 `typebox`（与 `@earendil-works/pi-coding-agent` 内置版本一致），`pi-ai` 根入口不再导出 TypeBox
 
@@ -106,13 +106,13 @@ web/                  -- Astro 6.4 独立项目（SSR，Node middleware 模式�
       messages-actions.ts  -- 群消息页操作（导入、总体记忆压缩、清空、单条/批量删除）
       messages-detail-modal.ts -- 群消息详情弹窗
       messages-client.ts   -- 群消息页客户端入口
-      memories-query.ts    -- 记忆管理页服务端数据加载与 URL 构建
+      memories-query.ts    -- 记忆管理页服务端数据加载（事实列表/搜索、实体搜索）与 URL 构建
       memories-graph.ts    -- 记忆实体图谱视图（cytoscape 布局、选中、悬浮提示）
       memories-panel.ts    -- 记忆图谱详情面板渲染
       memories-client.ts   -- 记忆管理页客户端入口
       harness-entry.ts     -- Harness 日志条目渲染、turn_start 轮次分组与模型用量展示
       harness-client.ts    -- Harness 日志页客户端入口（轮次分页）
-      group-display.ts     -- 群名称备注读取与浏览器标题格式化
+      group-display.ts     -- 群名称备注读取、浏览器标题与下拉选项格式化（选群下拉框显示「群名称（群号）」，未配置名称时显示「群 群号」）
     components/
       GroupLabel.astro     -- 群名称与小字号群号展示
     styles/
@@ -129,7 +129,7 @@ web/                  -- Astro 6.4 独立项目（SSR，Node middleware 模式�
       group/[id]/harness.astro -- AgentSession 会话日志查看（调用 agent.getBranch，从旧到新排列并按轮次折叠：user message 始终显示，收起时保留全部最终 assistant 回复，默认收起；每条 assistant 消息显示实际模型与 token 用量；分页按轮次进行，默认停在最大页码；错误/中止消息高亮，条目 JSON 原文切换）
       images.astro           -- 图片管理（分页 + 描述搜索 + 描述编辑，固定卡片高度，卡片显示图片 id）
       stickers.astro         -- 表情包收藏管理（添加 / 编辑分类备注 / 删除）
-      memories.astro         -- Graphiti 记忆管理（浏览 + 语义搜索 + 删除 + 实体图谱可视化：?view=graph 用 cytoscape.js 渲染实体事实网络，节点点击查看详情并可展开 1-hop 邻居，边点击查看事实并删除）
+      memories.astro         -- Graphiti 记忆管理（浏览 + 事实语义搜索 + 实体搜索[?type=entity，search_nodes，与 search_entity 工具一致，展示实体名与摘要] + 删除 + 实体图谱可视化：?view=graph 用 cytoscape.js 渲染实体事实网络，节点点击查看详情并可展开 1-hop 邻居，边点击查看事实并删除）
       api/
         images/...           -- 图片文件服务 + 描述管理 API
         stickers/...         -- 表情包收藏管理 API（add / update / remove，读写 kv_store 的 stickers 键）

@@ -5,25 +5,34 @@ import {
     buildMemoriesPageUrl,
     buildMemoriesViewSwitchUrl,
     loadMemoriesEdges,
+    loadMemoriesEntities,
     parseMemoriesParams
 } from '@lib/memories-query';
-import type {GraphitiEdge} from '~/util/graphiti-client';
+import type {GraphitiEdge, GraphitiNode} from '~/util/graphiti-client';
 import '../styles/memories.css';
 
 const params = parseMemoriesParams(Astro.url);
-const {allGroups, groupId, searchQuery, mode, view, graphEdgeLimit, currentPage} = params;
+const {allGroups, groupId, searchQuery, mode, searchType, view, graphEdgeLimit, currentPage} = params;
 
 // 只在有明确操作时查询数据库（图谱视图通过客户端脚本按需拉取）
 let edges: GraphitiEdge[] = [];
+let entities: GraphitiNode[] = [];
 let totalCount = 0;
 let totalPages = 1;
 let error = '';
+const isEntitySearch = mode === 'search' && searchType === 'entity';
 if (view !== 'graph') {
-    const loaded = await loadMemoriesEdges(mode, searchQuery, groupId, currentPage);
-    edges = loaded.edges;
-    totalCount = loaded.totalCount;
-    totalPages = loaded.totalPages;
-    error = loaded.error;
+    if (isEntitySearch) {
+        const loaded = await loadMemoriesEntities(searchQuery, groupId);
+        entities = loaded.nodes;
+        error = loaded.error;
+    } else {
+        const loaded = await loadMemoriesEdges(mode, searchQuery, groupId, currentPage);
+        edges = loaded.edges;
+        totalCount = loaded.totalCount;
+        totalPages = loaded.totalPages;
+        error = loaded.error;
+    }
 }
 
 function pageUrl (page: number): string {
@@ -56,12 +65,16 @@ function viewSwitchUrl (targetView: 'list' | 'graph'): string {
                     type="text"
                     name="search"
                     value={searchQuery}
-                    placeholder="语义搜索记忆..."
+                    placeholder="输入关键词搜索事实或实体..."
                     class="search-input"
                 />
-                <select name="group_id" class="search-input user-input">
+                <select name="type" class="search-input type-select">
+                    <option value="fact" selected={searchType === 'fact'}>事实</option>
+                    <option value="entity" selected={searchType === 'entity'}>实体</option>
+                </select>
+                <select name="group_id" class="search-input group-select">
                     {allGroups.map(g => (
-                        <option value={g} selected={g === groupId}>{g}</option>
+                        <option value={g.value} selected={g.value === groupId}>{g.label}</option>
                     ))}
                 </select>
                 <button type="submit" name="action" value="search" class="btn">🔍 搜索</button>
@@ -73,17 +86,37 @@ function viewSwitchUrl (targetView: 'list' | 'graph'): string {
 
             <!-- 提示信息 -->
             {mode === 'idle' && !error && (
-                <div class="hint">选择群组后，输入关键词搜索或点击「列出」浏览记忆</div>
+                <div class="hint">选择群组后，输入关键词搜索事实或实体，或点击「列出」浏览事实</div>
             )}
 
             <!-- 搜索结果提示 -->
             {mode === 'search' && (
-                <div class="result-info">搜索 "{searchQuery}" 共找到 {totalCount} 条记忆</div>
+                <div class="result-info">
+                    {isEntitySearch ?
+                        `搜索实体 "${searchQuery}" 共找到 ${entities.length} 个实体` :
+                        `搜索 "${searchQuery}" 共找到 ${totalCount} 条记忆`}
+                </div>
             )}
 
             <!-- 记忆列表 -->
             <div class="memory-list">
-                {mode !== 'idle' && edges.length === 0 && !error && (
+                {isEntitySearch && entities.length === 0 && !error && (
+                    <p class="empty">没有找到匹配的实体</p>
+                )}
+
+                {entities.map(n => (
+                    <div class="memory-card">
+                        <div class="memory-header">
+                            <span class="memory-id">{n.uuid?.slice(0, 8) ?? '—'}</span>
+                            <span class="memory-name">{n.name}</span>
+                            <span class="memory-time">{n.created_at && `创建: ${formatDateTime(n.created_at)}`}</span>
+                        </div>
+                        <div class="memory-content entity-summary">{n.summary || '(无摘要)'}</div>
+                        {n.group_id && <div class="memory-meta"><span>组: {n.group_id}</span></div>}
+                    </div>
+                ))}
+
+                {!isEntitySearch && mode !== 'idle' && edges.length === 0 && !error && (
                     <p class="empty">{mode === 'search' ? '没有找到匹配的记忆' : '暂无记忆'}</p>
                 )}
 
@@ -137,9 +170,9 @@ function viewSwitchUrl (targetView: 'list' | 'graph'): string {
     {view === 'graph' && (
         <>
             <div class="graph-toolbar">
-                <select id="graph-group" class="search-input user-input">
+                <select id="graph-group" class="search-input group-select">
                     {allGroups.map(g => (
-                        <option value={g} selected={g === groupId}>{g}</option>
+                        <option value={g.value} selected={g.value === groupId}>{g.label}</option>
                     ))}
                 </select>
                 <select id="graph-limit" class="search-input graph-limit-select">

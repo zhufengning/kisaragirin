@@ -1,15 +1,22 @@
 import {config} from '@/config';
-import type {GraphitiEdge} from '~/util/graphiti-client';
+import type {GraphitiEdge, GraphitiNode} from '~/util/graphiti-client';
+import {formatGroupOptionLabel} from './group-display';
 
 export const MEMORIES_PAGE_SIZE = 20;
 export const GRAPH_EDGE_LIMIT_DEFAULT = 200;
 
+export interface MemoriesGroupOption {
+    value: string;
+    label: string;
+}
+
 export interface MemoriesPageParams {
-    allGroups: string[];
+    allGroups: MemoriesGroupOption[];
     defaultGroupId: string;
     groupId: string;
     searchQuery: string;
     mode: 'idle' | 'search' | 'list';
+    searchType: 'fact' | 'entity';
     view: 'list' | 'graph';
     graphEdgeLimit: number;
     currentPage: number;
@@ -22,15 +29,24 @@ export interface MemoriesEdgesResult {
     error: string;
 }
 
+export interface MemoriesEntitiesResult {
+    nodes: GraphitiNode[];
+    error: string;
+}
+
 export function parseMemoriesParams (url: URL): MemoriesPageParams {
-    const allGroups = config.input.group_whitelist.map(id => `group-${id}`);
-    const defaultGroupId = allGroups[0] || '';
+    const allGroups = config.input.group_whitelist.map(id => ({
+        value: `group-${id}`,
+        label: formatGroupOptionLabel(id)
+    }));
+    const defaultGroupId = allGroups[0]?.value || '';
 
     const searchQuery = url.searchParams.get('search')?.trim() || '';
     const groupId = url.searchParams.get('group_id')?.trim() || defaultGroupId;
     const listParam = url.searchParams.get('list');
     const actionParam = url.searchParams.get('action');
     const view = url.searchParams.get('view') === 'graph' ? 'graph' : 'list';
+    const searchType = url.searchParams.get('type') === 'entity' ? 'entity' : 'fact';
     const graphEdgeLimit = parseInt(
         url.searchParams.get('limit') || String(GRAPH_EDGE_LIMIT_DEFAULT), 10);
     const currentPage = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10));
@@ -42,7 +58,26 @@ export function parseMemoriesParams (url: URL): MemoriesPageParams {
         mode = 'list';
     }
 
-    return {allGroups, defaultGroupId, groupId, searchQuery, mode, view, graphEdgeLimit, currentPage};
+    return {allGroups, defaultGroupId, groupId, searchQuery, mode, searchType, view, graphEdgeLimit, currentPage};
+}
+
+export async function loadMemoriesEntities (
+    searchQuery: string,
+    groupId: string
+): Promise<MemoriesEntitiesResult> {
+    const result: MemoriesEntitiesResult = {nodes: [], error: ''};
+    try {
+        const graphiti = globalThis.__graphiti__;
+        if (!graphiti || !graphiti.isReady) {
+            result.error = 'Graphiti not initialized';
+        } else {
+            result.nodes = (await graphiti.searchNodes(searchQuery, groupId, MEMORIES_PAGE_SIZE)).nodes;
+        }
+    } catch (e: unknown) {
+        console.error('[Graphiti Page] Entity search error:', e);
+        result.error = e instanceof Error ? e.message : String(e);
+    }
+    return result;
 }
 
 export async function loadMemoriesEdges (
@@ -91,6 +126,7 @@ export function buildMemoriesViewSwitchUrl (url: URL, targetView: 'list' | 'grap
         target.searchParams.delete('page');
         target.searchParams.delete('list');
         target.searchParams.delete('search');
+        target.searchParams.delete('type');
     } else {
         target.searchParams.delete('view');
         target.searchParams.delete('limit');
