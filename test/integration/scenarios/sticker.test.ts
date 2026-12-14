@@ -268,7 +268,7 @@ test('压缩后在会话头部注入表情包收藏列表', {timeout: 180000}, a
         assert.match(header, /带问号的小狗/);
         assert.match(header, /当前对话中新收藏或删除的表情不会立刻写入这里/);
         assert.match(header, /已收藏 1 个分类的 1 个表情，有点少，继续加油，积少成多哦/);
-        assert.match(header, /【疑惑】\n- 图片ID：1 备注：带问号的小狗/);
+        assert.match(header, /【疑惑】\n- 图片ID：1 备注：带问号的小狗 描述：一只带问号的小狗表情包/);
 
         env.oneBot.emitGroupMessage({
             groupId: 1001,

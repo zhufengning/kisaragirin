@@ -1,10 +1,15 @@
-import {asc, like} from 'drizzle-orm';
+import {asc, inArray, like} from 'drizzle-orm';
 import {kvGet, kvSet, schema, type Db} from '~/db';
 
 export interface StickerRecord {
     imageId: number;
     category: string;
     note: string;
+}
+
+/** 收藏记录附带图片描述，供会话头部展示 */
+export interface StickerListEntry extends StickerRecord {
+    description: string | null;
 }
 
 /** 全局表情包库，所有群共享同一个列表 */
@@ -19,6 +24,21 @@ export async function getStickers (db: Db): Promise<StickerRecord[]> {
 
 export async function setStickers (db: Db, stickers: StickerRecord[]): Promise<void> {
     await kvSet(db, STICKERS_KEY, JSON.stringify(stickers));
+}
+
+/** 读取全局收藏列表并附上每张图片的描述 */
+export async function getStickerListEntries (db: Db): Promise<StickerListEntry[]> {
+    const stickers = await getStickers(db);
+    if (stickers.length === 0) return [];
+    const rows = await db
+        .select({id: schema.images.id, description: schema.images.description})
+        .from(schema.images)
+        .where(inArray(schema.images.id, stickers.map(sticker => sticker.imageId)));
+    const descriptions = new Map(rows.map(row => [row.id, row.description]));
+    return stickers.map(sticker => ({
+        ...sticker,
+        description: descriptions.get(sticker.imageId) ?? null
+    }));
 }
 
 /** 将旧版按群保存的收藏合并到全局列表，按图片 id 去重后删除旧键 */

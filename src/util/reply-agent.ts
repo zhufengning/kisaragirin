@@ -46,7 +46,7 @@ import {createGraphitiTools} from './graphiti-tool';
 import {createImageTools} from './image-tool';
 import {createStickerTools} from './sticker-tool';
 import {createGroupAdminTools} from './group-admin-tool';
-import {getStickers, type StickerRecord} from './sticker-store';
+import {getStickerListEntries, type StickerListEntry} from './sticker-store';
 import {addMergedMessagesEpisode} from './graphiti-episode';
 import {GraphitiClient} from './graphiti-client';
 import {buildSystemPrompt, buildUserPromptArray, formatToolsDescription, formatUsage} from './reply-prompt';
@@ -143,7 +143,7 @@ function buildGroupMemoryMessage (memory: string): Message {
     } as Message;
 }
 
-function buildStickerListMessage (stickers: StickerRecord[], maxCount: number): Message {
+function buildStickerListMessage (stickers: StickerListEntry[], maxCount: number): Message {
     return {
         role: 'user',
         content: [{type: 'text', text: prompts.stickerListContext(stickers, maxCount)}],
@@ -152,7 +152,11 @@ function buildStickerListMessage (stickers: StickerRecord[], maxCount: number): 
 }
 
 /** 会话头部消息：总体记忆与表情包收藏列表，压缩时不计入聊天内容 */
-function buildSessionHeaderMessages (memory: string | null, stickers: StickerRecord[], maxCount: number): Message[] {
+function buildSessionHeaderMessages (
+    memory: string | null,
+    stickers: StickerListEntry[],
+    maxCount: number
+): Message[] {
     const messages: Message[] = [];
     if (memory) messages.push(buildGroupMemoryMessage(memory));
     messages.push(buildStickerListMessage(stickers, maxCount));
@@ -284,7 +288,7 @@ export class ReplyAgent {
             groupId, db, config.input.group_names?.[groupId]);
         if (isNew) {
             const memory = await getGroupOverallMemory(db, groupId);
-            const stickers = await getStickers(db);
+            const stickers = await getStickerListEntries(db);
             for (const message of buildSessionHeaderMessages(memory, stickers, config.input.sticker_max_count)) {
                 sessionManager.appendMessage(message);
             }
@@ -1050,7 +1054,7 @@ export class ReplyAgent {
         memory: string | null, carriedMessages: Message[] = []
     ): Promise<void> {
         const previousSessionFile = this.sessionManager.getSessionFile();
-        const stickers = await getStickers(this.db);
+        const stickers = await getStickerListEntries(this.db);
         const created = createGroupSession(
             this.groupId, this.config.input.group_names?.[this.groupId]);
         for (const message of buildSessionHeaderMessages(memory, stickers, this.config.input.sticker_max_count)) {

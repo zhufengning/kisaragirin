@@ -1,4 +1,4 @@
-import type {StickerRecord} from './util/sticker-store';
+import type {StickerListEntry} from './util/sticker-store';
 
 export interface ReplyToolParameterDescriptions {
     messages: string;
@@ -108,7 +108,10 @@ ${conversation}`;
     }
 
     /** 新会话顶部的表情包收藏列表前缀，用于识别会话头部消息 */
-    stickerListPrefix = '以下是收藏的表情包（按分类分组，每行是图片ID与备注）：';
+    stickerListPrefix = '以下是收藏的表情包（按分类分组，每行是图片ID、备注与图片描述）：';
+
+    /** 收藏的图片没有描述时展示的内容 */
+    stickerListNoDescription = '（暂无描述）';
 
     /** 收藏列表为空时展示的内容 */
     stickerListEmpty = '（内容为空）';
@@ -139,8 +142,8 @@ ${conversation}`;
     }
 
     /** 新会话顶部的表情包收藏列表消息 */
-    stickerListContext (stickers: StickerRecord[], maxCount: number): string {
-        const groups = new Map<string, StickerRecord[]>();
+    stickerListContext (stickers: StickerListEntry[], maxCount: number): string {
+        const groups = new Map<string, StickerListEntry[]>();
         for (const sticker of stickers) {
             const category = sticker.category || '未分类';
             const group = groups.get(category);
@@ -155,7 +158,11 @@ ${conversation}`;
             Array.from(groups.entries())
                 .map(([category, items]) => [
                     `【${category}】`,
-                    ...items.map(item => `- 图片ID：${item.imageId} 备注：${item.note}`)
+                    ...items.map(item => {
+                        const description = item.description?.replace(/\s+/g, ' ').trim() ||
+                            this.stickerListNoDescription;
+                        return `- 图片ID：${item.imageId} 备注：${item.note} 描述：${description}`;
+                    })
                 ].join('\n'))
                 .join('\n');
         return `${this.stickerListPrefix}\n${this.stickerListHint(stickers.length, groups.size, maxCount)}\n${body}\n${this.stickerListFooter}`;

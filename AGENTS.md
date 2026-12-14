@@ -7,7 +7,7 @@
 - 消息与图片浏览
 - 图片唯一标识与追问（消息文本以 `[image#ID: 描述]` 展示图片，模型可用 `ask_image` 工具按图片 id 向 vision 模型追问细节）
 - 图片发送（`reply` 工具的每条消息可用图片 id 发送已有图片）与工具调用校验（文字与图片不能同时出现在一条消息、未请求深度研究时不得包含非空主题；可选字段不使用传 null，`ref`/`image_id` 为 0 或 `text`/`deep_research_topic` 为空字符串会被拒绝；校验失败返回提示且不发送）
-- 表情包收藏（`add_sticker` / `remove_sticker`，所有群共享同一个库，数量上限可配置；收藏列表在每次压缩后注入会话头部）
+- 表情包收藏（`add_sticker` / `remove_sticker`，所有群共享同一个库，数量上限可配置；收藏列表含每张图片的描述，在每次压缩后注入会话头部）
 - 群管理（`set_group_ban` / `delete_msg`，用 `get_group_member_info` 查询 bot 自己的平台角色，为 `admin` 或 `owner` 时才注册；禁言目标可用 OneBot 用户ID 或群名片/昵称指定，另一个字段传 null）
 - @触发回复（支持merge_window合并）
 - 闲时触发回复（沉默定时器 + 概率抽卡）
@@ -73,7 +73,7 @@ src/
     harness-factory.ts  -- `SessionManager` 缓存、活动会话元数据与独立会话文件创建（`data/harness/`）
     reply-tool.ts       -- 回复工具（`reply`），由 AgentSession 调用；校验消息中的文字/图片组合与深度研究主题
     image-tool.ts       -- 图片追问工具（`ask_image`），按图片 id 向 vision 模型提问
-    sticker-store.ts    -- 全局表情包收藏列表的 kv_store 读写
+    sticker-store.ts    -- 全局表情包收藏列表的 kv_store 读写与图片描述查询
     sticker-tool.ts     -- 表情包收藏与取消收藏工具（`add_sticker` / `remove_sticker`）
     group-admin-tool.ts -- 群管理工具（`set_group_ban` / `delete_msg`），bot 是本群管理员或群主时才注册
     reply-task.ts       -- `ReplyTask` / `ScheduledReplyTask` 任务类型
@@ -173,7 +173,7 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 - 启动时通过 `globalThis.__db__` / `globalThis.__queue__` / `globalThis.__config__` 暴露给 Astro
 - `replyManagers`（`Map<number, GroupReplyManager>`）通过 `globalThis.__replyManagers__` 暴露给 Astro，使 webui 能按群号获取 `ReplyAgent`
 - `GroupReplyManager` 通过 `GroupReplyManager.create(...)` 异步初始化，内部调用 `ReplyAgent.create(...)` 获取按群复用的 `AgentSession`；`ReplyAgent.create` 用 `get_group_member_info`（`user_id` 为 bot 自己的 `self_id`）查询 bot 在本群的平台角色，为 `admin` / `owner` 时注册 `set_group_ban` / `delete_msg`，查询失败按无管理员权限处理
-- `ReplyAgent.create(...)` 使用 `harness-factory.ts` 的 `getOrCreateGroupSession` 按数据库元数据获取/创建持久化 `SessionManager`；活动文件位于 `data/harness/`，每次压缩使用独立文件并在切换成功后删除被替换的会话文件，旧版固定路径 `group-{id}.jsonl` 可直接打开。全新 session 不从数据库导入历史消息，创建时会把 `lastTriggerId` 推进到该群最新消息 id（后续回复只处理新消息）；若数据库已有总体记忆，则先将会话顶部插入总体记忆，随后插入表情包收藏列表（列表为空时保留结构并标注内容为空），再推进边界。其他历史上下文由 webui 按日期范围手动导入（`importMessagesByDateRange`，忽略 compact 消息）
+- `ReplyAgent.create(...)` 使用 `harness-factory.ts` 的 `getOrCreateGroupSession` 按数据库元数据获取/创建持久化 `SessionManager`；活动文件位于 `data/harness/`，每次压缩使用独立文件并在切换成功后删除被替换的会话文件，旧版固定路径 `group-{id}.jsonl` 可直接打开。全新 session 不从数据库导入历史消息，创建时会把 `lastTriggerId` 推进到该群最新消息 id（后续回复只处理新消息）；若数据库已有总体记忆，则先将会话顶部插入总体记忆，随后插入表情包收藏列表（每项含图片ID、备注与图片描述，列表为空时保留结构并标注内容为空），再推进边界。其他历史上下文由 webui 按日期范围手动导入（`importMessagesByDateRange`，忽略 compact 消息）
 - `models-factory.ts` 负责自定义 provider 注册（`ModelRuntime.registerNativeProvider`）与 assignment 解析；`config.ts` 创建唯一的 `ModelRuntime` 单例（`modelsPath: null`、`refreshOnCreate: false`，启动时等待凭据写入完成）并注入 `createApplication`
 - `ScheduledTaskManager` 在 bot 登录信息就绪、群 `ReplyManager` 预初始化后启动；使用 Croner 注册 `input.scheduled_tasks` 中白名单群的任务
 - Astro `middleware.ts` 提供 Basic Auth；页面直接查 DB 渲染 HTML
@@ -210,7 +210,7 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 - 记忆工具在 tool loop 中可被多次调用（先搜索 → 看到结果 → 决定再搜索别的）
 - **自动记忆搜索**：配置 `ai.assignments.memory_keyword` 后，`memory-context.ts` 每次触发回复时自动调用指定模型从全部最新消息生成搜索关键词（自然语言查询 + 实体名称），查询走 `search`；`ai.memoryKeyword.enable_entity_search` 为 true 时实体走 `search_nodes`，结果按「事实」与「相关实体」两节各取前 10 条注入，默认关闭（仅注入事实列表），注入位置为最后一条 user message 末尾；该开关只控制自动检索，与 `search_fact` / `search_entity` 工具无关
 - **回复工具** (`reply`) 设置 `terminate: true`，参数 `messages` 为消息数组（每条含 `text` 或 `image_id`，可选 `ref` 指向被引用消息的数据库 id；图片默认按表情发送，设置 `not_sticker: true` 时按普通图片发送），被调用后 Agent loop 立即退出；`messages` 传空数组表示模型主动选择不回复（合法结果，不视为失败）。`ref`、`text`、`image_id`、`not_sticker`、`deep_research_topic` 为 nullable 字段，模型不使用某字段时传 null；工具配置 strict 约束采样，模型端点不支持严格 JSON Schema 时使用普通 nullable schema。工具调用前校验：一条消息不能同时包含文字和图片、必须有文字或图片、图片 id 必须存在、`ref` 与 `image_id` 必须为正整数、`text` 与 `deep_research_topic` 不得为空字符串、未请求深度研究时不得包含非空 `deep_research_topic`；未通过时返回失败提示（逐条列出违反的规则）且不发送，模型可在同一 loop 中修正后重新调用
-- **表情包收藏工具** (`sticker-tool.ts`) 注册 `add_sticker`（图片 id、分类、备注）与 `remove_sticker`（图片 id）两个 `ToolDefinition`；收藏全局保存在 `kv_store` 的 `stickers`（JSON 数组，按收藏顺序），所有群共享，数量上限由 `input.sticker_max_count` 控制（默认 50），重复收藏同一图片时更新分类与备注；首次读取时合并旧版按群收藏并删除旧键。每次压缩更换会话时读取最新列表写入会话头部；压缩时头部消息不计入聊天内容，表情包列表不进入总体记忆摘要
+- **表情包收藏工具** (`sticker-tool.ts`) 注册 `add_sticker`（图片 id、分类、备注）与 `remove_sticker`（图片 id）两个 `ToolDefinition`；收藏全局保存在 `kv_store` 的 `stickers`（JSON 数组，按收藏顺序），所有群共享，数量上限由 `input.sticker_max_count` 控制（默认 50），重复收藏同一图片时更新分类与备注；首次读取时合并旧版按群收藏并删除旧键。每次压缩更换会话时读取最新列表与图片描述写入会话头部；压缩时头部消息不计入聊天内容，表情包列表不进入总体记忆摘要
 - **群管理工具** (`group-admin-tool.ts`) 注册 `set_group_ban`（目标成员用 `user_id`（消息中发送者括号内的数字）或 `user_name`（群名片/昵称）指定，二者只能提供一个，另一个传 null；`user_id` 为 0 或 `user_name` 为空字符串时返回失败提示；禁言秒数 `duration` 为 0 解除禁言；先从消息库的历史群名片/昵称解析目标（qbob 等实现的成员列表可能滞后），未命中时再查 `get_group_member_list`，名称不唯一时返回候选列表，避免使用记忆中的真实QQ号）与 `delete_msg`（数据库消息 id；按该 id 查本群消息行，用其 OneBot `message_id` 调用撤回）；`set_group_ban` 同样配置 strict 约束采样；`ReplyAgent.create` 用 `bot.getGroupMemberInfo(groupId, selfId, true)` 查询 bot 自己的平台角色，`admin` / `owner` 时注册这两个工具，`member` 或查询失败时不注册；角色只在创建该群 `ReplyAgent` 时查询，会话期间角色变化不改变工具集合，具体操作能否执行由平台判定
 - 消息轮与深度研究轮共用回合链与工具调用轮数配额，`add_sticker` / `remove_sticker` / `set_group_ban` / `delete_msg` 等非 `reply` 工具都计入 `input.max_tool_call_rounds`
 - **后台深度研究与链式回合**：`GroupReplyManager.executeTask` 每次只执行单个回合（消息轮或深度研究回复轮）；若回合的 reply 工具结果中 `requires_deep_research=true` 且未达 `input.max_deep_research_rounds`（默认 3），则在队列外启动后台深度研究（允许同群并发）并立即释放单群队列，以便新的 `@`、闲时触发、定时任务与记忆操作正常进入；后台研究完成后再向队列入队 `type='research'` 的独立回复任务（携带 `researchRound`、`researchSuccess` 与 `prevTurn`），由 `runResearchReplyTurn` 读入研究结果与期间新消息并回复（可继续链式发起下一轮后台研究）；每回合有独立的工具调用轮数配额
@@ -316,7 +316,7 @@ test/integration/       -- 消息回复调度集成测试（不使用外部账�
 - `src/util/credential-store.ts` — SDK `InMemoryCredentialStore` 实例与启动时凭据写入
 - `src/util/reply-tool.ts` — 回复工具（`reply`，`ToolDefinition`），可选字段 nullable 并启用 strict 约束采样
 - `src/util/image-tool.ts` — 图片追问工具（`ask_image`，`ToolDefinition`）
-- `src/util/sticker-store.ts` — 全局表情包收藏列表的 kv_store 读写
+- `src/util/sticker-store.ts` — 全局表情包收藏列表的 kv_store 读写与图片描述查询
 - `src/util/sticker-tool.ts` — 表情包收藏与取消收藏工具（`add_sticker` / `remove_sticker`）
 - `src/util/group-admin-tool.ts` — 群管理工具（`set_group_ban` / `delete_msg`），按 bot 在本群的平台角色注册；`set_group_ban` 的可选目标字段 nullable 并启用 strict 约束采样
 - `src/util/scheduled-tasks.ts` — Croner 定时任务调度
