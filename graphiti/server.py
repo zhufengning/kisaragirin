@@ -624,7 +624,7 @@ async def handle_get_subgraph(params: dict[str, Any]) -> Any:
         raise RuntimeError("Server not initialized")
 
     group_id: str = params["group_id"]
-    limit: int = min(int(params.get("limit", 200)), 1000)
+    limit: int = max(int(params.get("limit", 200)), 1)
 
     driver = state.graphiti.driver
 

@@ -2,6 +2,8 @@
 import Layout from '@layouts/Layout.astro';
 import {formatDateTime} from '@lib/format-date';
 import {
+    GRAPH_EDGE_LIMIT_MIN,
+    GRAPH_EDGE_LIMIT_PRESETS,
     buildMemoriesPageUrl,
     buildMemoriesViewSwitchUrl,
     loadMemoriesEdges,
@@ -13,6 +15,7 @@ import '../styles/memories.css';
 
 const params = parseMemoriesParams(Astro.url);
 const {allGroups, groupId, searchQuery, mode, searchType, view, graphEdgeLimit, currentPage} = params;
+const isPresetGraphLimit = (GRAPH_EDGE_LIMIT_PRESETS as readonly number[]).includes(graphEdgeLimit);
 
 // 只在有明确操作时查询数据库（图谱视图通过客户端脚本按需拉取）
 let edges: GraphitiEdge[] = [];
@@ -176,10 +179,30 @@ function viewSwitchUrl (targetView: 'list' | 'graph'): string {
                     ))}
                 </select>
                 <select id="graph-limit" class="search-input graph-limit-select">
-                    {[100, 200, 500].map(n => (
+                    {GRAPH_EDGE_LIMIT_PRESETS.map(n => (
                         <option value={n} selected={n === graphEdgeLimit}>最近 {n} 条事实</option>
                     ))}
+                    <option value="custom" selected={!isPresetGraphLimit}>自定义数量</option>
                 </select>
+                <form id="graph-limit-form" class="graph-limit-form" method="GET" action="/memories">
+                    <input type="hidden" name="view" value="graph" />
+                    <input type="hidden" name="group_id" value={groupId} />
+                    <label for="graph-limit-input" class="graph-limit-label">最近</label>
+                    <input
+                        id="graph-limit-input"
+                        type="number"
+                        name="limit"
+                        class="search-input graph-limit-input"
+                        min={GRAPH_EDGE_LIMIT_MIN}
+                        step="1"
+                        required
+                        value={graphEdgeLimit}
+                        placeholder="条数"
+                        aria-label="自定义展示的最近事实条数"
+                    />
+                    <span class="graph-limit-unit">条</span>
+                    <button type="submit" class="btn btn-sm btn-secondary">应用</button>
+                </form>
                 <span id="graph-status" class="graph-status">加载中...</span>
             </div>
             <div class="graph-layout">

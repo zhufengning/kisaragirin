@@ -1,4 +1,5 @@
 import type {APIRoute} from 'astro';
+import {GRAPH_EDGE_LIMIT_DEFAULT, GRAPH_EDGE_LIMIT_MIN} from '@lib/memories-query';
 
 function getGraphiti () {
     const g = globalThis.__graphiti__;
@@ -10,9 +11,9 @@ export const GET: APIRoute = async ({url}) => {
     try {
         const graphiti = getGraphiti();
         const groupId = url.searchParams.get('group_id') || 'default';
-        const limit = Math.min(parseInt(url.searchParams.get('limit') || '200', 10), 1000);
+        const limit = parseInt(url.searchParams.get('limit') || String(GRAPH_EDGE_LIMIT_DEFAULT), 10);
 
-        if (!Number.isFinite(limit) || limit <= 0) {
+        if (!Number.isFinite(limit) || limit < GRAPH_EDGE_LIMIT_MIN) {
             return new Response(JSON.stringify({error: 'Invalid limit parameter'}), {
                 status: 400,
                 headers: {'Content-Type': 'application/json'}

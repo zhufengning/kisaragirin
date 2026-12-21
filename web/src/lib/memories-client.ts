@@ -31,6 +31,11 @@ function initDeleteAction (): void {
     });
 }
 
+function navigateToGraph (groupId: string, limit: number): void {
+    window.location.href =
+        `/memories?view=graph&group_id=${encodeURIComponent(groupId)}&limit=${encodeURIComponent(String(limit))}`;
+}
+
 function initGraphView (): void {
     const canvas = document.getElementById('graph-canvas');
     if (!canvas) return;
@@ -43,16 +48,39 @@ function initGraphView (): void {
     const edgeLimit = parseInt(canvas.dataset.edgeLimit || '200', 10);
     const groupSelect = document.getElementById('graph-group') as HTMLSelectElement | null;
     const limitSelect = document.getElementById('graph-limit') as HTMLSelectElement | null;
+    const limitForm = document.getElementById('graph-limit-form') as HTMLFormElement | null;
+    const limitInput = document.getElementById('graph-limit-input') as HTMLInputElement | null;
 
     // 群组 / 边数上限切换 → 整页跳转
     groupSelect?.addEventListener('change', () => {
-        window.location.href =
-            `/memories?view=graph&group_id=${encodeURIComponent(groupSelect.value)}&limit=${edgeLimit}`;
+        navigateToGraph(groupSelect.value, edgeLimit);
     });
     limitSelect?.addEventListener('change', () => {
-        window.location.href =
-            `/memories?view=graph&group_id=${encodeURIComponent(groupId)}` +
-            `&limit=${encodeURIComponent(limitSelect.value)}`;
+        if (limitSelect.value === 'custom') {
+            limitInput?.focus();
+            limitInput?.select();
+            return;
+        }
+        const nextLimit = parseInt(limitSelect.value, 10);
+        if (!Number.isFinite(nextLimit)) return;
+        navigateToGraph(groupSelect?.value || groupId, nextLimit);
+    });
+    limitInput?.addEventListener('input', () => {
+        if (!limitSelect) return;
+        const raw = limitInput.value.trim();
+        const hasPreset = Array.from(limitSelect.options).some(opt => opt.value === raw && raw !== 'custom');
+        limitSelect.value = hasPreset ? raw : 'custom';
+    });
+    limitForm?.addEventListener('submit', e => {
+        e.preventDefault();
+        if (!limitInput) return;
+        const min = parseInt(limitInput.min || '1', 10);
+        const value = Number(limitInput.value);
+        if (!Number.isInteger(value) || value < min) {
+            limitInput.reportValidity();
+            return;
+        }
+        navigateToGraph(groupSelect?.value || groupId, value);
     });
 
     const view = new MemoriesGraphView({canvas, groupId, edgeLimit, statusEl, panelEl});

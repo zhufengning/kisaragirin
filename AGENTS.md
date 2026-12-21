@@ -41,7 +41,7 @@ pnpm
 - 添加或修改功能、调整架构后需要更新README.md和AGENTS.md。
 - 修复bug时，如果没有影响行为和架构，则不需要更新README.md和AGENTS.md。
 - 新增功能时添加对应测试，修改功能时同时修改受影响的测试，修复bug时添加对应回归测试。
-- 完成修改后，bot部分的修改运行以下pnpm任务：type:check, lint，webui部分非修改运行web:check, web:lint，集成测试改动运行test:integration。所有warning、hint视同error处理。
+- 完成修改后，bot部分的修改运行以下pnpm任务：type:check, lint，webui部分非修改运行web:check, web:lint, web:build，集成测试改动运行test:integration。所有warning、hint视同error处理。
 - pi ai和pi agent的文档和源码保存在~/repos/their/pi
 - 其余库可通过context7查询文档
 - 对于任何库，先阅读相关文档，再写代码
@@ -129,7 +129,7 @@ web/                  -- Astro 6.4 独立项目（SSR，Node middleware 模式�
       group/[id]/harness.astro -- AgentSession 会话日志查看（调用 agent.getBranch，从旧到新排列并按轮次折叠：user message 始终显示，收起时保留全部最终 assistant 回复，默认收起；每条 assistant 消息显示实际模型与 token 用量；分页按轮次进行，默认停在最大页码；错误/中止消息高亮，条目 JSON 原文切换）
       images.astro           -- 图片管理（分页 + 描述搜索 + 描述编辑，固定卡片高度，卡片显示图片 id）
       stickers.astro         -- 表情包收藏管理（添加 / 编辑分类备注 / 删除）
-      memories.astro         -- Graphiti 记忆管理（浏览 + 事实语义搜索 + 实体搜索[?type=entity，search_nodes，与 search_entity 工具一致，展示实体名与摘要] + 删除 + 实体图谱可视化：?view=graph 用 cytoscape.js 渲染实体事实网络，节点点击查看详情并可展开 1-hop 邻居，边点击查看事实并删除）
+      memories.astro         -- Graphiti 记忆管理（浏览 + 事实语义搜索 + 实体搜索[?type=entity，search_nodes，与 search_entity 工具一致，展示实体名与摘要] + 删除 + 实体图谱可视化：?view=graph 用 cytoscape.js 渲染实体事实网络，支持预设或自定义展示最近事实数量，节点点击查看详情并可展开 1-hop 邻居，边点击查看事实并删除）
       api/
         images/...           -- 图片文件服务 + 描述管理 API
         stickers/...         -- 表情包收藏管理 API（add / update / remove，读写 kv_store 的 stickers 键）

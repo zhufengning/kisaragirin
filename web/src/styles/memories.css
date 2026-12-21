@@ -169,6 +169,24 @@
 .graph-limit-select {
     max-width: 180px;
 }
+.graph-limit-form {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex: 0 0 auto;
+}
+.graph-limit-label,
+.graph-limit-unit {
+    font-size: 13px;
+    color: var(--text-secondary);
+    white-space: nowrap;
+}
+.search-input.graph-limit-input {
+    flex: 0 0 auto;
+    min-width: 0;
+    width: 96px;
+    padding: 6px 10px;
+}
 .graph-status {
     font-size: 13px;
     color: var(--text-secondary);

@@ -4,6 +4,17 @@ import {formatGroupOptionLabel} from './group-display';
 
 export const MEMORIES_PAGE_SIZE = 20;
 export const GRAPH_EDGE_LIMIT_DEFAULT = 200;
+export const GRAPH_EDGE_LIMIT_MIN = 1;
+export const GRAPH_EDGE_LIMIT_PRESETS = [100, 200, 500] as const;
+
+export function parseGraphEdgeLimit (raw: string | null): number {
+    if (!raw) return GRAPH_EDGE_LIMIT_DEFAULT;
+    const parsed = parseInt(raw, 10);
+    if (!Number.isFinite(parsed) || parsed < GRAPH_EDGE_LIMIT_MIN) {
+        return GRAPH_EDGE_LIMIT_DEFAULT;
+    }
+    return parsed;
+}
 
 export interface MemoriesGroupOption {
     value: string;
@@ -47,8 +58,7 @@ export function parseMemoriesParams (url: URL): MemoriesPageParams {
     const actionParam = url.searchParams.get('action');
     const view = url.searchParams.get('view') === 'graph' ? 'graph' : 'list';
     const searchType = url.searchParams.get('type') === 'entity' ? 'entity' : 'fact';
-    const graphEdgeLimit = parseInt(
-        url.searchParams.get('limit') || String(GRAPH_EDGE_LIMIT_DEFAULT), 10);
+    const graphEdgeLimit = parseGraphEdgeLimit(url.searchParams.get('limit'));
     const currentPage = Math.max(1, parseInt(url.searchParams.get('page') || '1', 10));
 
     let mode: 'idle' | 'search' | 'list' = 'idle';
